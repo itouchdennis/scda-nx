@@ -193,21 +193,9 @@ for example, add `logging = true` to `sdmc:/switch/scda/scda.toml`. A crash stil
 What it took and the traps found on the way are in [PORTING_GUIDE.md](PORTING_GUIDE.md).
 
 ## Clocks and overclocking
-The port runs the Switch at Nintendo's official clocks for games, no boost mode and no overclock:
-
-|        | Handheld | Docked   |
-|:------:|:--------:|:--------:|
-| CPU    | 1020 MHz | 1020 MHz |
-| GPU    | 384 MHz  | 768 MHz  |
-| Memory | 1331 MHz | 1600 MHz |
-
-*CPU Clock* (Recomp Settings > Display) raises the CPU up to boost mode's 1785 MHz (1224, 1428, 1581 or 1785). Docking
-or undocking resets the clocks, so the port sets them again when the console changes mode and when the CPU setting
-changes, and leaves them alone otherwise.
-
-The game's own code limits the frame rate, so the CPU clock is what buys frames. Overclocking is left to your own
-tools, such as [sys-clk](https://github.com/retronx-team/sys-clk) with a profile for the title you start the port
-from. Tested and recommended in handheld mode:
+By default the port leaves the clocks alone (`cpu_clock = 0`, *CPU Clock* "SYSTEM" in Recomp Settings > Display): the
+system's clocks for games, or your overclocking tool's, such as [sys-clk](https://github.com/retronx-team/sys-clk) with
+a profile for the title you start the port from. Tested and recommended in handheld mode:
 
 |        | Handheld |
 |:------:|:--------:|
@@ -215,13 +203,17 @@ from. Tested and recommended in handheld mode:
 | GPU    | 460 MHz  |
 | Memory | 1600 MHz |
 
-Higher clocks drain the battery faster and warm the console. When you dock or undock, or change *CPU Clock* in
-game, the port sets its own clocks once; sys-clk sets its profile again on its next pass.
+The game's own code limits the frame rate, so the CPU clock is what buys frames. Higher clocks drain the battery
+faster and warm the console.
+
+Without a tool, pick a *CPU Clock* (`cpu_clock = 1020` to `1785` in `scda.toml`, 1785 being the official boost clock):
+the port then sets the CPU to it and the GPU (384 MHz handheld, 768 MHz docked) and memory (1331 or 1600 MHz) to
+Nintendo's official clocks, again after docking, the HOME menu and sleep. A `cpu_clock` saved by an older version stays
+set: choose "SYSTEM" to hand the clocks to your tool.
 
 ## To do
 ### Optimize battery: dynamic clocks
-The port runs the Switch at Nintendo's official clocks: CPU 1020 MHz, GPU 384 MHz handheld or 768 MHz docked,
-memory 1331 MHz handheld or 1600 MHz docked. *CPU Clock* (Recomp Settings > Display) raises the CPU up to boost
+The port leaves the clocks to the system or an overclocking tool. *CPU Clock* (Recomp Settings > Display) raises the CPU up to boost
 mode's 1785 MHz, and *Max Frame Rate* caps the game at 30 or 60. The game's own code is what limits the frame rate,
 so a higher CPU clock buys frames and costs battery, whether a frame needs it or not. The plan:
 
