@@ -59,4 +59,12 @@ void FvfInputs(uint32_t fvf, VertexShader& out);
 // indices: the title's 16 bit indices, null for an unindexed draw
 bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, const uint8_t* indices, Assembled& out);
 
+struct IndexBounds {
+    uint32_t first = 0;
+    uint32_t last = 0;
+};
+
+// the lowest and the highest of count 16 bit indices
+IndexBounds IndexRange(const uint8_t* ip, uint32_t count);
+
 }  // namespace gpu
