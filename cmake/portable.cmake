@@ -64,6 +64,30 @@ if(NOT SCDA_CHECK_ONLY)
     target_include_directories(scda_code PRIVATE src ${GEN})
     separate_arguments(SCDA_CODE_OPT_LIST UNIX_COMMAND "${SCDA_CODE_OPT}")
     target_compile_options(scda_code PRIVATE ${SCDA_CODE_OPT_LIST} -fno-strict-aliasing -w)
+    # Profile guided: a Linux build with SCDA_PGO=train counts what the game code does (kill -USR1 writes the counts,
+    # tools/pgo/collect.py gathers them); a build with SCDA_PGO=<that folder> is optimized by them. The Switch build
+    # takes the Linux counts: the compiler numbers the same functions and branches of the generated code on both.
+    set(SCDA_PGO "" CACHE STRING "train, or the folder of a training run's profile")
+    if(SCDA_PGO STREQUAL "train")
+        target_compile_options(scda_code PRIVATE -fprofile-generate -fprofile-update=prefer-atomic)
+    elseif(SCDA_PGO)
+        set(pgo_found 0)
+        foreach(source ${GEN_SOURCES})
+            get_filename_component(file ${source} NAME)
+            string(REGEX REPLACE "\\.cpp$" "" name ${file})
+            if(EXISTS ${SCDA_PGO}/${name}.gcda)
+                # dumpdir and dumpbase name the profile's file (a path given to -fprofile-use is a folder, and the file
+                # in it named after the object's path); correction: several threads counted; partial: a function the
+                # run never reached is compiled as without a profile, not for size
+                set_property(SOURCE ${source} APPEND PROPERTY COMPILE_OPTIONS -fprofile-use -fprofile-correction
+                    -fprofile-partial-training -Wno-coverage-mismatch -dumpdir ${SCDA_PGO}/
+                    -dumpbase ${file} -dumpbase-ext .cpp)
+                set_property(SOURCE ${source} APPEND PROPERTY OBJECT_DEPENDS ${SCDA_PGO}/${name}.gcda)
+                math(EXPR pgo_found "${pgo_found} + 1")
+            endif()
+        endforeach()
+        message(STATUS "PGO: a profile for ${pgo_found} files of the game code in ${SCDA_PGO}")
+    endif()
     # link time optimization (SCDA_CODE_OPT with -flto): the link does it, on every core
     if(SCDA_CODE_OPT MATCHES "-flto")
         set(SCDA_CODE_LTO ON)
@@ -76,6 +100,9 @@ endif()
 # the host: what has no Windows parts as it is, the ported files and the port's own layer in src/port
 file(GLOB HOST_SOURCES CONFIGURE_DEPENDS src/*/*.cpp)
 list(FILTER HOST_SOURCES EXCLUDE REGEX "/src/(game|versus)/")
+if(NOT SCDA_PGO STREQUAL "train")
+    list(FILTER HOST_SOURCES EXCLUDE REGEX "/src/port/pgo_train\\.cpp$")
+endif()
 # Windows only: the D3D12 renderer and what serves it, XAudio2, the runtime compiler, splash and handover windows,
 # the main window (src/port/main.cpp has the SDL one)
 list(FILTER HOST_SOURCES EXCLUDE REGEX
@@ -179,6 +206,9 @@ target_compile_definitions(scda PRIVATE SCDA_PORT $<$<BOOL:${SCDA_VERBOSE_LOG}>:
     $<$<STREQUAL:${SCDA_GPU},gl>:SCDA_GL> $<$<STREQUAL:${SCDA_GPU},vk>:SCDA_VK>
     $<$<AND:$<STREQUAL:${SCDA_GPU},vk>,$<NOT:$<BOOL:${SCDA_SWITCH}>>>:SCDA_SDL_VULKAN>)
 target_link_libraries(scda PRIVATE tomlplusplus::tomlplusplus SDL2::SDL2 ${GPU_LIBS} Threads::Threads)
+if(SCDA_PGO STREQUAL "train")
+    target_link_options(scda PRIVATE -fprofile-generate)
+endif()
 if(SCDA_CODE_LTO)
     target_link_options(scda PRIVATE -flto=auto)
 endif()
