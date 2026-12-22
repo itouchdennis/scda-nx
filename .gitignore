@@ -2,5 +2,7 @@
 /switch/icon.jpg
 # build-nro.sh output: the SD card folder with your NRO and game files
 /out/
+# switch/build.sh output: the same, with your NRO
+/switch_sd/
 # tools/ci/check-build.sh output
 /build/
