@@ -255,12 +255,13 @@ bool CodeGen::EmitSse(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
     struct Bin {
         ZydisMnemonic ps, ss;
         const char* expr;
+        const char* lanes = nullptr;  // x86_ops.h's function for all four at once
     };
     static const Bin bins[] = {
-        {ZYDIS_MNEMONIC_ADDPS, ZYDIS_MNEMONIC_ADDSS, "a + b"},
-        {ZYDIS_MNEMONIC_SUBPS, ZYDIS_MNEMONIC_SUBSS, "a - b"},
-        {ZYDIS_MNEMONIC_MULPS, ZYDIS_MNEMONIC_MULSS, "a * b"},
-        {ZYDIS_MNEMONIC_DIVPS, ZYDIS_MNEMONIC_DIVSS, "a / b"},
+        {ZYDIS_MNEMONIC_ADDPS, ZYDIS_MNEMONIC_ADDSS, "a + b", "sse_vadd"},
+        {ZYDIS_MNEMONIC_SUBPS, ZYDIS_MNEMONIC_SUBSS, "a - b", "sse_vsub"},
+        {ZYDIS_MNEMONIC_MULPS, ZYDIS_MNEMONIC_MULSS, "a * b", "sse_vmul"},
+        {ZYDIS_MNEMONIC_DIVPS, ZYDIS_MNEMONIC_DIVSS, "a / b", "sse_vdiv"},
         {ZYDIS_MNEMONIC_MINPS, ZYDIS_MNEMONIC_MINSS, "sse_min(a, b)"},
         {ZYDIS_MNEMONIC_MAXPS, ZYDIS_MNEMONIC_MAXSS, "sse_max(a, b)"},
         {ZYDIS_MNEMONIC_SQRTPS, ZYDIS_MNEMONIC_SQRTSS, "std::sqrt(b)"},
@@ -268,6 +269,10 @@ bool CodeGen::EmitSse(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
         {ZYDIS_MNEMONIC_RSQRTPS, ZYDIS_MNEMONIC_RSQRTSS, "1.0f / std::sqrt(b)"},
     };
     for (auto& b : bins) {
+        if (m == b.ps && b.lanes) {
+            emit(F("X86Xmm v = %s; ctx.xmm[%d] = %s(ctx.xmm[%d], v);", src128().c_str(), d, b.lanes, d));
+            return true;
+        }
         if (m == b.ps) {
             emit(F("X86Xmm v = %s; for (int i = 0; i < 4; i++) { float a = ctx.xmm[%d].f[i], b = v.f[i]; (void)a; ctx.xmm[%d].f[i] = %s; }",
                    src128().c_str(), d, d, b.expr));
@@ -308,9 +313,11 @@ bool CodeGen::EmitSse(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
         case ZYDIS_MNEMONIC_ANDNPS:
         case ZYDIS_MNEMONIC_ORPS:
         case ZYDIS_MNEMONIC_XORPS: {
-            const char* e = m == ZYDIS_MNEMONIC_ANDPS ? "a & b" : m == ZYDIS_MNEMONIC_ANDNPS ? "~a & b" : m == ZYDIS_MNEMONIC_ORPS ? "a | b" : "a ^ b";
-            emit(F("X86Xmm v = %s; for (int i = 0; i < 4; i++) { uint32_t a = ctx.xmm[%d].u[i], b = v.u[i]; ctx.xmm[%d].u[i] = %s; }",
-                   src128().c_str(), d, d, e));
+            const char* fn = m == ZYDIS_MNEMONIC_ANDPS    ? "sse_vand"
+                             : m == ZYDIS_MNEMONIC_ANDNPS ? "sse_vandn"
+                             : m == ZYDIS_MNEMONIC_ORPS   ? "sse_vor"
+                                                          : "sse_vxor";
+            emit(F("X86Xmm v = %s; ctx.xmm[%d] = %s(ctx.xmm[%d], v);", src128().c_str(), d, fn, d));
             return true;
         }
         case ZYDIS_MNEMONIC_CMPPS:

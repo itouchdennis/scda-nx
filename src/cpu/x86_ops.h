@@ -242,6 +242,31 @@ inline uint32_t x87_examine(X86Context& ctx) {
 inline float sse_min(float a, float b) { return a < b ? a : b; }
 inline float sse_max(float a, float b) { return a > b ? a : b; }
 
+// The lane by lane 128 bit operations as one vector operation. As a loop over the lanes GCC took many of them apart
+// again on ARM64, into four scalar operations. (The compiler's vector types rather than NEON's: the same code for the PC
+// and the Switch, so a profile taken on the one fits the other.)
+typedef float x86_v4f __attribute__((vector_size(16)));
+typedef uint32_t x86_v4u __attribute__((vector_size(16)));
+#define SSE_LANES(name, type, expr)                          \
+    inline X86Xmm name(const X86Xmm& x, const X86Xmm& y) {   \
+        type a, b;                                           \
+        std::memcpy(&a, &x, 16);                             \
+        std::memcpy(&b, &y, 16);                             \
+        a = expr;                                            \
+        X86Xmm r;                                            \
+        std::memcpy(&r, &a, 16);                             \
+        return r;                                            \
+    }
+SSE_LANES(sse_vadd, x86_v4f, a + b)
+SSE_LANES(sse_vsub, x86_v4f, a - b)
+SSE_LANES(sse_vmul, x86_v4f, a * b)
+SSE_LANES(sse_vdiv, x86_v4f, a / b)
+SSE_LANES(sse_vand, x86_v4u, a & b)
+SSE_LANES(sse_vandn, x86_v4u, ~a & b)
+SSE_LANES(sse_vor, x86_v4u, a | b)
+SSE_LANES(sse_vxor, x86_v4u, a ^ b)
+#undef SSE_LANES
+
 inline uint32_t sse_cmp(float a, float b, int pred) {
     bool r;
     switch (pred & 7) {
