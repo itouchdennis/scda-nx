@@ -2,6 +2,21 @@
 There are no prebuilt NROs in any release: each release holds the source and the build scripts. You build the NRO
 yourself, from your own copy of the game ([docs/HOW_TO_BUILD.md](docs/HOW_TO_BUILD.md)).
 
+## v0.4.10
+- **Faster on the Switch, the picture unchanged.** The frame rate still drops in busy scenes; work on it goes on.
+  - The game's vector arithmetic runs four lanes at once instead of one after the other (the idea is from the fork
+    zeidlerneto1/scda-nx).
+  - The lock around the Direct3D calls, taken about 5,000 times a frame, costs far less, and waits for something that
+    is free no longer allocate memory.
+  - Started from a forwarder that gives it the fourth core, the port uses that core for its smaller threads.
+  - Handing a draw's state to the render thread takes less work, and only the shader constants a draw reads go to
+    the GPU.
+- **Your overclock stays:** the port no longer sets the clocks by default (*CPU Clock* "SYSTEM", `cpu_clock = 0`); it
+  put the official ones back after docking, the HOME menu and sleep. A *CPU Clock* saved by an older version stays
+  set: choose "SYSTEM" to hand the clocks to your tool.
+- **For your own builds:** `SCDA_PGO` (`switch/build.sh`, `cmake/portable.cmake`) optimizes the game code with a profile
+  you record on Linux. It is off by default, and no profile is shared: it is made from the game.
+
 ## v0.4.9
 - **The music sounds clean:** it no longer sounds doubled, a little behind itself, or bouncing, in the main menu and
   in the mission, and the clicks are gone (about 4 a second before, one in 6 seconds at most now). The game streams
