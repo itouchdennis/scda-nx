@@ -16,6 +16,7 @@
 // map is drawn at app::RenderScale, and what reads or writes guest memory goes through a copy at the console's size.
 // Not here yet, as with OpenGL: MSAA, shader model 3 HDR and soft shadows, ambient occlusion, the shadow resolution,
 // the texture pack, captures, the settings panel.
+#include <map>
 #include <SDL.h>
 #include <dxgiformat.h>
 #include <pthread.h>
@@ -349,6 +350,7 @@ private:
     vk::Image* GuestSized(Target& t);
     void Blit(const vk::Image& src, uint32_t sw, uint32_t sh, const vk::Image& dst, uint32_t dw, uint32_t dh);
     void ApplyRenderScale();
+    void ReleaseParked();
 
     // shaders
     VkShaderEXT MakeShader(vk::Stage stage, const char* entry, const void* code, size_t size, bool binary);
@@ -471,6 +473,14 @@ private:
     bool vin_set_ = false;
 
     std::unordered_map<uint64_t, Target> targets_;
+    // the images of targets whose address was drawn to at another size since, kept for that size's return: maps that
+    // share an address in two sizes made and freed their images every frame
+    struct Parked {
+        vk::Image img;
+        uint64_t frame = 0;  // presents_ when parked
+    };
+    std::map<std::pair<uint64_t, uint64_t>, Parked> parked_;  // TargetKey, the host's size
+    uint32_t reused_ = 0;                                     // since the last statistics
     std::unordered_map<uint32_t, Tex> textures_;
     std::unordered_map<uint64_t, VkSampler> samplers_;
     VkSampler last_sampler_[4] = {};  // by stage, in front of the map
@@ -1481,9 +1491,25 @@ void VkBackend::ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator it)
         cur_rt_ = cur_ds_ = nullptr;
     }
     if (bound_rt_ == &t || bound_ds_ == &t) bound_rt_ = bound_ds_ = nullptr;
-    Retire(t.img);
     Retire(t.fb);
+    Parked& p = parked_[{it->first, uint64_t(t.w) << 32 | t.h}];
+    Retire(p.img);
+    p.img = std::move(t.img);
+    p.frame = presents_;
     targets_.erase(it);
+}
+
+// parked images no size came back for in a while go
+void VkBackend::ReleaseParked() {
+    constexpr uint64_t kKeptFrames = 120;
+    for (auto it = parked_.begin(); it != parked_.end();) {
+        if (it->second.frame + kKeptFrames < presents_) {
+            Retire(it->second.img);
+            it = parked_.erase(it);
+        } else {
+            ++it;
+        }
+    }
 }
 
 Target* VkBackend::FindTarget(const Surface& s, bool depth) {
@@ -1517,14 +1543,23 @@ Target* VkBackend::EnsureTarget(const Surface& s, bool depth) {
     t.w = std::max(1u, uint32_t(std::lround(float(t.gw) * sc)));
     t.h = std::max(1u, uint32_t(std::lround(float(t.gh) * sc)));
     VkImageUsageFlags use = depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    if (!dev_.CreateImage(t.img, depth ? dev_.depth_format : kColourFormat, t.w, t.h, 1, 1, 1, use)) return nullptr;
+    auto kept = parked_.find({key, uint64_t(t.w) << 32 | t.h});
+    bool reused = kept != parked_.end();
+    if (reused) {
+        t.img = std::move(kept->second.img);
+        parked_.erase(kept);
+        reused_++;
+    } else if (!dev_.CreateImage(t.img, depth ? dev_.depth_format : kColourFormat, t.w, t.h, 1, 1, 1, use)) {
+        return nullptr;
+    }
     t.data = data;
     t.bytes = depth ? gw * gh * 4 : GuestPitch(gw) * gh;
     t.epoch = DirtyEpoch(data);
     t.sig = MemSig(data, t.bytes);
     Target& ref = targets_[key] = std::move(t);
     // a new target starts cleared, as d3d12.cpp's
-    InitLayout(ref.img);
+    if (reused) Outside();
+    else InitLayout(ref.img);
     VkImageSubresourceRange all{ref.img.aspect, 0, 1, 0, 1};
     if (depth) {
         VkClearDepthStencilValue z{1.0f, 0};
@@ -2399,8 +2434,10 @@ void VkBackend::CountFps() {
             LOGR("vk: the render thread ran on a CPU %.0f ms of %.0f ms (%.0f%%)", double(cpu - log_cpu_) / 1e6, wall,
                  100.0 * double(cpu - log_cpu_) / 1e6 / wall);
         log_cpu_ = cpu;
-        LOGR("vk: a frame: %.1f texture uploads (%.0f KB), %.2f shader compiles", double(tex_uploads_) / double(frames),
-             double(tex_upload_bytes_) / 1024.0 / double(frames), double(compiles_.exchange(0)) / double(frames));
+        LOGR("vk: a frame: %.1f texture uploads (%.0f KB), %.2f shader compiles, %.1f targets changed size", double(tex_uploads_) / double(frames),
+             double(tex_upload_bytes_) / 1024.0 / double(frames), double(compiles_.exchange(0)) / double(frames),
+             double(reused_) / double(frames));
+        reused_ = 0;
         std::memset(phase_ticks_, 0, sizeof(phase_ticks_));
         tex_uploads_ = tex_upload_bytes_ = 0;
         skipped_ = 0;
@@ -2609,6 +2646,7 @@ void VkBackend::Present(const Surface& front, bool pillarbox) {
     }
     Collect();
     ReleaseOldTextures();
+    ReleaseParked();
     CountFps();
 }
 
