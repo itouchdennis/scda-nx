@@ -1,12 +1,13 @@
 #pragma once
 #include <mutex>
 
+#include "core/owner_lock.h"
 #include "gpu/state.h"
 
 namespace d3d {
 
 gpu::State& State();
-std::recursive_mutex& Lock();
+OwnerLock& Lock();
 // ambient occlusion over the scene drawn so far; m: its D3D perspective projection; gtao: GTAO, else SSAO
 void Occlusion(const float* m, bool gtao);
 // linear distance fog the next Occlusion fades with, for titles whose fog is fixed function

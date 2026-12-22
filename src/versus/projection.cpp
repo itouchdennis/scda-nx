@@ -13,7 +13,7 @@ X86_FUNC(sub_00282B30) {
     uint32_t out = R32(ctx.esp + 4);
     float m[16];
     {
-        std::lock_guard<std::recursive_mutex> lock(d3d::Lock());
+        std::lock_guard<OwnerLock> lock(d3d::Lock());
         const gpu::State& s = d3d::State();
         const auto& p = s.transforms[3];  // D3DTS_PROJECTION
         // c-38 and c-37: the viewport's scale and offset, as the vertex programs get them. The XDK's matrix leaves out

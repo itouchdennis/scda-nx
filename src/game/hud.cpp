@@ -451,7 +451,7 @@ struct Mask {
 
 void Unmask() {
     if (!std::exchange(g_mask.set, false)) return;
-    std::lock_guard<std::recursive_mutex> lock(d3d::Lock());
+    std::lock_guard<OwnerLock> lock(d3d::Lock());
     auto& s = d3d::State();
     if (s.vsc[kC70] == g_mask.n70) s.vsc[kC70] = g_mask.c70;
     if (s.vsc[kC71] == g_mask.n71) s.vsc[kC71] = g_mask.c71;
@@ -471,7 +471,7 @@ X86_FUNC(sub_002E3EC4) {
     Unmask();
     __imp__sub_002E3EC4(ctx, base);
     if (ret != kMaskDraw || !app::Widescreen()) return;
-    std::lock_guard<std::recursive_mutex> lock(d3d::Lock());
+    std::lock_guard<OwnerLock> lock(d3d::Lock());
     auto& s = d3d::State();
     float k = app::Narrow();
     g_mask.c70 = g_mask.n70 = s.vsc[kC70];

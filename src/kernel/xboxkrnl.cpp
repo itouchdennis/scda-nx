@@ -502,13 +502,13 @@ KERNEL_EXPORT(221, NtReleaseMutant, 2) {
 KERNEL_EXPORT(233, NtWaitForSingleObject, 3) {
     ObjectRef o = FromHandle(a[0]);
     if (!o) return kInvalidHandle;
-    return Wait({o}, false, TimeoutArg(a[2]), a[1] & 0xFF);
+    return Wait(o, TimeoutArg(a[2]), a[1] & 0xFF);
 }
 
 KERNEL_EXPORT(234, NtWaitForSingleObjectEx, 4) {
     ObjectRef o = FromHandle(a[0]);
     if (!o) return kInvalidHandle;
-    return Wait({o}, false, TimeoutArg(a[3]), a[2] & 0xFF);
+    return Wait(o, TimeoutArg(a[3]), a[2] & 0xFF);
 }
 
 KERNEL_EXPORT(235, NtWaitForMultipleObjectsEx, 6) {
@@ -523,7 +523,7 @@ KERNEL_EXPORT(235, NtWaitForMultipleObjectsEx, 6) {
 
 KERNEL_EXPORT(159, KeWaitForSingleObject, 5) {
     ObjectRef o = FromPointer(a[0]);
-    return Wait({o}, false, TimeoutArg(a[4]), a[3] & 0xFF);
+    return Wait(o, TimeoutArg(a[4]), a[3] & 0xFF);
 }
 
 KERNEL_EXPORT(158, KeWaitForMultipleObjects, 8) {

@@ -38,7 +38,7 @@ X86_FUNC(sub_002E4552) {
     t.blur_lo = R32(device + kBlurTop + kResData);
     t.blur_hi = R32(device + kBlurLast + kResData) + kBlurLastBytes;
     {
-        std::lock_guard<std::recursive_mutex> lock(d3d::Lock());
+        std::lock_guard<OwnerLock> lock(d3d::Lock());
         gpu::g_shadow = t;
     }
     LOGI("shadows: map %08X, edge blur %08X-%08X", t.map, t.blur_lo, t.blur_hi);

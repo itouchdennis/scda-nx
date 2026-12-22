@@ -132,6 +132,7 @@ std::mutex& DispatchLock();
 void SignalChanged();  // wakes every waiter, caller holds the lock
 void SetSignal(Object& o, int32_t v);
 uint32_t Wait(const std::vector<ObjectRef>& objs, bool wait_all, int64_t timeout_100ns, bool alertable);
+uint32_t Wait(const ObjectRef& obj, int64_t timeout_100ns, bool alertable);  // one object, no heap when it is free
 // For the port's profiler: the ways the title's threads wait that keep a core busy or wake it for nothing (the
 // battery). Sleep(0) yields, waits with no timeout (polls), wake-ups of waits (every 50 ms an untimed wait looks for
 // APCs), slices of a sleep (2 ms at most), and nanoseconds spun in KeStallExecutionProcessor.
