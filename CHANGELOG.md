@@ -2,6 +2,24 @@
 There are no prebuilt NROs in any release: each release holds the source and the build scripts. You build the NRO
 yourself, from your own copy of the game ([docs/HOW_TO_BUILD.md](docs/HOW_TO_BUILD.md)).
 
+## v0.5.0
+- **Faster game code.** The recompiler was reworked; it produces the code that limits the frame rate in most places.
+  - The game's registers and its floating point stack are plain local variables now, instead of memory written and read
+    back around every step. The recompiler follows them through all 33,000 functions of the game and passes on only what
+    a function really uses: about 114,000 of 182,000 register saves are gone.
+  - On the PC the game's thread takes 10% to 20% less time a frame in the two missions measured (JBA headquarters part 2
+    1.98 to 1.79 ms, Kinshasa part 1 1.80 to 1.43 ms). On the Switch it plays noticeably smoother.
+- **Snow storms no longer pull the frame rate down as far** (the freighter's deck in the Sea of Okhotsk).
+  - Dense snow, smoke and fog are drawn at half the resolution and laid over the picture along the edges of what stands
+    in them. A gust of that snow is up to 18 screens of soft sprites over one another. It is on only while a frame
+    has that much of them; everything else stays at the full resolution.
+  - The game reads the picture's brightness back to adapt the exposure. With the GPU busy the port often had no finished
+    copy to give it and stopped everything until the GPU was done; now there always is one.
+- **For your own builds:** the first build after this update makes all of the game code again and takes as long as a
+  first one. `SCDA_PGO` profiles recorded with an older version do not fit the new code: record them again.
+- **For measuring** (Linux): `SCDA_DRAW_PIXELS=n` logs the pixels each draw paints in every nth frame, and
+  `SCDA_SOFT=0` turns the half resolution layer off.
+
 ## v0.4.10
 - **Faster on the Switch, the picture unchanged.** The frame rate still drops in busy scenes; work on it goes on.
   - The game's vector arithmetic runs four lanes at once instead of one after the other (the idea is from the fork

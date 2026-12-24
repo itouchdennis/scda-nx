@@ -247,14 +247,18 @@ Measured on a Switch V1 in handheld mode at 1785 MHz, at a fixed spot (a quicksa
 standing still, 939 draws a frame), with `profiling = true` in `scda.toml`. v0.4.8 brought the frame time from 42.7
 to 40.2 ms (about 6%) with the picture unchanged.
 
-The game's own thread is what limits the frame rate; the GPU waits on it. Of its time about 65% is the recompiled
+v0.5.0 reworked the recompiler (the game's registers in local variables, followed through the whole program): 10% to
+20% less time for the game's thread on the PC, not measured on the Switch yet. The numbers below are from before it.
+
+The game's own thread is what limits the frame rate in most places; the GPU waits on it. (In dense snow, smoke and fog
+it is the GPU, which v0.5.0 draws at half the resolution.) Of its time about 65% is the recompiled
 game code, 8 to 10% waits on the game's other threads, about 4.5% handing each draw's state to the render thread and
 about 2% indirect calls. The render thread is busy about half the time, so it is not the limit yet.
 
 - [ ] **Link time optimization of the game code.** Built (`SCDA_CODE_OPT="-O3 -flto=auto"`, the code 7% bigger), not
   measured yet: it inlines across the 128 files of game code, which may save calls or may cost instruction cache.
-- [ ] **Profile guided optimization.** Compile the game code with the counts of a run on the console, so the
-  compiler lays out and inlines by what is actually hot. The profile is flat, which is where this tends to help most.
+- [x] **Profile guided optimization** (`SCDA_PGO`, off by default). You record the profile yourself: it is made from
+  the game, so none is shared.
 - [ ] **Mark the rest of the state.** The vertex shader constants and transforms are compared only where they were
   written; the render states, material and lights (about 2.7 KB a draw) are still compared in full.
 - [ ] **What the waits are.** Find which of the game's objects its thread waits on, and whether a port side delay
