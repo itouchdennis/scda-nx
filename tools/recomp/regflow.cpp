@@ -776,7 +776,12 @@ void RegFlow::Run() {
     }
     std::fprintf(stderr, "registers: %zu stack probes\n", probes_.size());
     build();
-    for (int round = 0; round < 6 && Absorb(); round++) build();
+    // a round takes one piece of a chain of false starts, so until none is left; the stack depths Absorb looked at know
+    // nothing of the returns, so they are made anew after the last round too
+    for (bool more = true; more;) {
+        more = Absorb();
+        build();
+    }
     MarkExternal();
     for (size_t i = 0; i < funcs_.size(); i++)
         for (const Ins& in : funcs_[i].ins) {
