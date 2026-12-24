@@ -118,7 +118,12 @@ namespace gpu::vk {
     X(vkCmdSetAlphaToCoverageEnableEXT)                                                                               \
     X(vkCmdSetColorBlendEnableEXT)                                                                                    \
     X(vkCmdSetColorBlendEquationEXT)                                                                                  \
-    X(vkCmdSetColorWriteMaskEXT)
+    X(vkCmdSetColorWriteMaskEXT)                                                                                      \
+    X(vkCreateQueryPool)                                                                                              \
+    X(vkCmdResetQueryPool)                                                                                            \
+    X(vkCmdBeginQuery)                                                                                                \
+    X(vkCmdEndQuery)                                                                                                  \
+    X(vkGetQueryPoolResults)
 
 struct Funcs {
 #define X(name) PFN_##name name = nullptr;

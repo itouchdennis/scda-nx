@@ -34,6 +34,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -287,6 +288,58 @@ constexpr uint32_t kSubmits = 8;           // command buffers in turn
 constexpr size_t kFramesQueued = 2;        // presents the GPU may be behind
 constexpr char kBinaryMagic[8] = {'S', 'C', 'D', 'A', 'V', 'K', '1', 0};
 
+// the soft layer (VkBackend::SoftDraw): the depth at half size, and the layer put over the frame
+const char* const kSoftHlsl = R"(
+cbuffer B : register(b1) { float4 size; };  // the full size, the half size
+Texture2D full : register(t0);
+Texture2D low : register(t1);
+Texture2D lowz : register(t2);
+SamplerState ls : register(s0);
+SamplerState ps : register(s1);
+struct O { float4 p : SV_Position; float2 uv : TEXCOORD0; };
+O vs_soft(uint id : SV_VertexID) {
+    O o;
+    float2 t = float2((id << 1) & 2, id & 2);
+    o.p = float4(t * float2(2, -2) + float2(-1, 1), 0, 1);
+    o.uv = t;
+    return o;
+}
+// the nearest and the farthest of the pixels under a half size one by turns, so both sides of an edge are kept
+float ps_softdepth(O i) : SV_Depth {
+    float2 px = 1 / size.xy, at = i.uv;
+    float a = full.SampleLevel(ps, at + px * float2(-0.5, -0.5), 0).r;
+    float b = full.SampleLevel(ps, at + px * float2(0.5, -0.5), 0).r;
+    float c = full.SampleLevel(ps, at + px * float2(-0.5, 0.5), 0).r;
+    float d = full.SampleLevel(ps, at + px * float2(0.5, 0.5), 0).r;
+    float2 g = floor(at * size.zw);
+    return frac((g.x + g.y) * 0.5) > 0.25 ? max(max(a, b), max(c, d)) : min(min(a, b), min(c, d));
+}
+float away(float z) { return 1 / (1.00001 - z); }
+// linear where the depths around agree, else the half size pixel nearest in depth: no snow on what stands before it
+float4 ps_softmerge(O i) : SV_Target {
+    float2 px = 1 / size.zw;
+    float2 c = (floor(i.uv * size.zw - 0.5) + 1) * px;
+    float2 o[4] = {float2(-0.5, -0.5), float2(0.5, -0.5), float2(-0.5, 0.5), float2(0.5, 0.5)};
+    float z = away(full.SampleLevel(ps, i.uv, 0).r);
+    float best = 1e30, worst = 0;
+    float2 at = i.uv;
+    for (int n = 0; n < 4; n++) {
+        float2 uv = c + o[n] * px;
+        float d = abs(away(lowz.SampleLevel(ps, uv, 0).r) - z);
+        if (d < best) { best = d; at = uv; }
+        worst = max(worst, d);
+    }
+    if (worst < z * 0.1) at = i.uv;
+    float4 layer = low.SampleLevel(ls, at, 0);
+    if (layer.a > 0.998 && max(layer.r, max(layer.g, layer.b)) < 0.002) discard;  // no soft sprite here, nor its stencil
+    return layer;
+}
+)";
+constexpr float kSoftOn = 4.0f;    // screens painted by soft draws in a frame from which the layer pays
+constexpr float kSoftOff = 2.0f;   // and below which it ends
+constexpr uint32_t kSoftFrames = 4;
+constexpr uint32_t kSoftQueries = 16;  // soft draws counted in a frame
+
 class VkBackend final : public Backend {
 public:
     bool Init(uint32_t width, uint32_t height) override;
@@ -304,6 +357,7 @@ public:
     bool DeliverLate(uint32_t data) override;
     void RecordLate(uint32_t data) override;
     void Flush() override {
+        CloseSoft();
         if (recorded_) Submit();
     }
     // the title's ramp (its shadow calibration), applied with the settings' curve from the next Present on
@@ -365,11 +419,26 @@ private:
     void CreateBlit();
     // the build threads done with these, their objects looked up
     void Await(std::initializer_list<Resolved*> shaders);
+    // Storms of snow, smoke and fog: large soft sprites over one another, up to 18 screens of them on Double Agent's
+    // freighter. While a frame has that many, those draws go to a layer of half the size, tested against the depth at
+    // that size, and the layer over the frame before anything else touches it.
+    // The stencil test the draws share is the merge's, at the full size.
+    bool SoftDraw(const State& s, const Assembled& a);
+    struct SoftStencil {
+        uint32_t on = 0, func = 0, ref = 0, mask = 0, write = 0, pass = 0, alpha = 0;
+        bool operator==(const SoftStencil&) const = default;
+    };
+    static SoftStencil SoftStencilOf(const State& s);
+    bool OpenSoft();
+    void CloseSoft();
+    void CountSoft();
     // the full screen state of the present and post passes: one triangle, nothing tested or blended
     void PostState(const VkViewport& vp, const VkRect2D& sc, const float constants[4]);
+    enum class Post { Colour, Depth, Over };  // Over: blended onto what is there, by the pass's alpha for that
     // a full screen pass into out (w x h): b1 the params, t0 to t2 the views (a dummy where null), s0 linear, s1 point
     void DrawPost(const vk::Image& out, uint32_t w, uint32_t h, bool clear, const Resolved& vs, const Resolved& ps,
-                  const float* params, size_t bytes, std::initializer_list<VkImageView> views);
+                  const float* params, size_t bytes, std::initializer_list<VkImageView> views, Post kind = Post::Colour,
+                  const vk::Image* stencil = nullptr);
     // SMAA's blend of the frame t holds, null when it cannot run (its shaders failed)
     const vk::Image* Smaa(const Target& t);
     bool EnsureSmaa(uint32_t w, uint32_t h);
@@ -503,6 +572,19 @@ private:
 
     Resolved blit_vs_, blit_ps_;
     // SMAA: edges, blend weights, the blended frame, each the frame's size; the area and search lookups
+    Resolved soft_vs_, soft_depth_, soft_merge_;
+    Target soft_rt_, soft_ds_;
+    Target *soft_over_ = nullptr, *soft_from_ = nullptr;  // the frame and the depth an open layer belongs to
+    SoftStencil soft_stencil_;
+    bool soft_on_ = false, soft_draw_ = false, soft_failed_ = false;
+    VkQueryPool soft_pool_ = VK_NULL_HANDLE;
+    struct SoftCount {
+        uint32_t n = 0;
+        uint64_t serial = 0;
+        float weight[kSoftQueries];  // screens a pixel is
+    } soft_count_[kSoftFrames];
+    uint32_t soft_frame_ = 0;
+    bool soft_counting_ = false;
     Resolved smaa_vs_[3], smaa_ps_[3];
     vk::Image smaa_[3], smaa_area_, smaa_search_;
     uint32_t smaa_w_ = 0, smaa_h_ = 0;
@@ -522,7 +604,9 @@ private:
 
     // NOOVERWRITE locks: each surface copied into a ring of host buffers, the newest the GPU has finished handed to
     // the title without waiting (gpu/d3d12.cpp does the same)
-    static constexpr int kLateSlots = 3;
+    // two copies a frame (the lock's, the present's), the GPU up to three frames behind, and the finished one kept
+    static constexpr int kLateSlots = 8;
+    static constexpr uint64_t kLateAge = 8;  // presents after which a copy is too old to hand out
     // a surface locked within this many presents gets a copy every present, so the next lock finds one finished even
     // when the locks come seconds apart; only small ones, a whole frame each present would cost
     static constexpr uint64_t kLateKeep = 1800;
@@ -537,7 +621,6 @@ private:
         uint64_t delivered = 0;
         uint64_t locked = 0;  // presents_ at the last lock
         uint32_t gw = 0, gh = 0;
-        uint32_t next = 0;
     };
     void ResetLate(Late& l);
     void PollLate(Late& l);
@@ -548,6 +631,17 @@ private:
     std::atomic<uint64_t> presents_seen_{0};
 
     uint64_t presents_ = 0;
+    // SCDA_DRAW_PIXELS=n: every nth frame's draws in the log, with the pixels each one shaded
+    void PixelsBegin(const State& s, const Target* rt, uint32_t verts, uint64_t key);
+    void PixelsEnd();
+    void PixelsReport();
+    struct CountedDraw {
+        uint32_t w, h, verts, blend, src, dst, ztest, zwrite, tex[4][2];
+        uint64_t key;
+    };
+    VkQueryPool pixels_pool_ = VK_NULL_HANDLE;
+    bool pixels_on_ = false, pixels_open_ = false;
+    std::vector<CountedDraw> counted_;
     uint32_t fps_n_ = 0;
     std::chrono::steady_clock::time_point fps_t_ = std::chrono::steady_clock::now();
     uint64_t draws_ = 0, last_draws_ = 0, last_presents_ = 0, skipped_ = 0;
@@ -1259,6 +1353,10 @@ void VkBackend::CreateBlit() {
     Request(blit_ps_, kBlitHlsl, vk::Stage::Pixel, "psmain");
     Await({&blit_vs_, &blit_ps_});
     if (!blit_vs_.obj || !blit_ps_.obj) LOGE("vk: the present pass did not compile");
+    // ready by the first storm, nothing waits for them
+    Request(soft_vs_, kSoftHlsl, vk::Stage::Vertex, "vs_soft");
+    Request(soft_depth_, kSoftHlsl, vk::Stage::Pixel, "ps_softdepth");
+    Request(soft_merge_, kSoftHlsl, vk::Stage::Pixel, "ps_softmerge");
     SamplerDesc lin;
     lin.min = lin.mag = VK_FILTER_LINEAR;
     lin.wrap[0] = lin.wrap[1] = lin.wrap[2] = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -1315,25 +1413,58 @@ void VkBackend::PostState(const VkViewport& vp, const VkRect2D& sc, const float 
 
 void VkBackend::DrawPost(const vk::Image& out, uint32_t w, uint32_t h, bool clear, const Resolved& vs,
                          const Resolved& ps, const float* params, size_t bytes,
-                         std::initializer_list<VkImageView> views) {
+                         std::initializer_list<VkImageView> views, Post kind, const vk::Image* stencil) {
     Alloc cb = Upload(bytes, size_t(ubo_align_));
     std::memcpy(cb.cpu, params, bytes);
     Outside();  // the pass before written, for this one to read
     VkRenderingAttachmentInfo colour{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
     colour.imageView = out.attach;
     colour.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    colour.loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    colour.loadOp = clear                ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                    : kind == Post::Over ? VK_ATTACHMENT_LOAD_OP_LOAD
+                                         : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     colour.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
     ri.renderArea = {{0, 0}, {w, h}};
     ri.layerCount = 1;
-    ri.colorAttachmentCount = 1;
-    ri.pColorAttachments = &colour;
+    if (kind == Post::Depth) {
+        ri.pDepthAttachment = &colour;
+    } else {
+        ri.colorAttachmentCount = 1;
+        ri.pColorAttachments = &colour;
+    }
+    VkRenderingAttachmentInfo ds{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+    if (stencil) {  // its depth is only read, by the pass's texture
+        ds.imageView = stencil->attach;
+        ds.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+        ds.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        ds.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        ri.pDepthAttachment = ri.pStencilAttachment = &ds;
+    }
     VkCommandBuffer cmd = Cmd();
     fn.vkCmdBeginRendering(cmd, &ri);
     // D3D's clip space, as the present pass: the viewport upside down
     const float zero[4] = {};
     PostState({0, float(h), float(w), -float(h), 0.0f, 1.0f}, {{0, 0}, {w, h}}, zero);
+    if (kind == Post::Depth) {
+        fn.vkCmdSetDepthTestEnable(cmd, VK_TRUE);
+        fn.vkCmdSetDepthWriteEnable(cmd, VK_TRUE);
+    } else if (kind == Post::Over) {
+        VkBool32 on = VK_TRUE;
+        const SoftStencil& t = soft_stencil_;
+        VkColorBlendEquationEXT eq{VK_BLEND_FACTOR_ONE,  VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ZERO,
+                                   t.alpha ? VK_BLEND_FACTOR_SRC_ALPHA : VK_BLEND_FACTOR_ONE, VK_BLEND_OP_ADD};
+        fn.vkCmdSetColorBlendEnableEXT(cmd, 0, 1, &on);
+        fn.vkCmdSetColorBlendEquationEXT(cmd, 0, 1, &eq);
+        if (t.on) {
+            fn.vkCmdSetStencilTestEnable(cmd, VK_TRUE);
+            fn.vkCmdSetStencilOp(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, VK_STENCIL_OP_KEEP, StencilOp(t.pass),
+                                 VK_STENCIL_OP_KEEP, Cmp(t.func));
+            fn.vkCmdSetStencilCompareMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, t.mask);
+            fn.vkCmdSetStencilWriteMask(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, t.write);
+            fn.vkCmdSetStencilReference(cmd, VK_STENCIL_FACE_FRONT_AND_BACK, t.ref);
+        }
+    }
     BindShaders(vs.obj, ps.obj);
     VkDescriptorBufferInfo ubo{cb.buffer, cb.off, bytes};
     VkDescriptorImageInfo img[3];
@@ -1486,6 +1617,7 @@ VkSampler VkBackend::Sampler(const SamplerDesc& d) {
 
 void VkBackend::ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator it) {
     Target& t = it->second;
+    if (soft_over_ == &t || soft_from_ == &t) CloseSoft();
     if (cur_rt_ == &t || cur_ds_ == &t) {
         Outside();
         cur_rt_ = cur_ds_ = nullptr;
@@ -1806,6 +1938,7 @@ void VkBackend::ApplyState(const State& s, const Assembled& a) {
     eq.srcColorBlendFactor = eq.srcAlphaBlendFactor = Blend(SimpleState(s, kMSrcBlend));
     eq.dstColorBlendFactor = eq.dstAlphaBlendFactor = Blend(SimpleState(s, kMDestBlend));
     eq.colorBlendOp = eq.alphaBlendOp = BlendOp(SimpleState(s, kMBlendOp));
+    if (soft_draw_) eq.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;  // the layer's alpha: what of the frame shows through
     if (!blend) eq = {VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD, VK_BLEND_FACTOR_ONE,
                       VK_BLEND_FACTOR_ZERO, VK_BLEND_OP_ADD};
     if (std::memcmp(&eq, &dyn_.eq, sizeof(eq))) {
@@ -1823,6 +1956,7 @@ void VkBackend::ApplyState(const State& s, const Assembled& a) {
     VkColorComponentFlags mask = ((cw >> 16) & 1 ? VK_COLOR_COMPONENT_R_BIT : 0) |
                                  ((cw >> 8) & 1 ? VK_COLOR_COMPONENT_G_BIT : 0) |
                                  (cw & 1 ? VK_COLOR_COMPONENT_B_BIT : 0) | ((cw >> 24) & 1 ? VK_COLOR_COMPONENT_A_BIT : 0);
+    if (soft_draw_) mask |= VK_COLOR_COMPONENT_A_BIT;
     if (mask != dyn_.mask) {
         fn.vkCmdSetColorWriteMaskEXT(c, 0, 1, &mask);
         dyn_.mask = mask;
@@ -1838,7 +1972,7 @@ void VkBackend::ApplyState(const State& s, const Assembled& a) {
     dyn_.ztest = ztest;
     dyn_.zwrite = zwrite;
     dyn_.zfunc = zfunc;
-    VkBool32 stest = bound_ds_ && s.rs[kRsStencilEnable] ? VK_TRUE : VK_FALSE;
+    VkBool32 stest = bound_ds_ && s.rs[kRsStencilEnable] && !soft_draw_ ? VK_TRUE : VK_FALSE;
     if (stest != dyn_.stest) {
         fn.vkCmdSetStencilTestEnable(c, stest);
         dyn_.stest = stest;
@@ -2030,6 +2164,8 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         if (!BindTargets(s)) return;
     }
     draws_++;
+    const bool soft = SoftDraw(s, a);
+    if (!soft || bound_rt_ != soft_over_ || bound_ds_ != soft_from_ || !(SoftStencilOf(s) == soft_stencil_)) CloseSoft();
 
     DrawShaders sh;
     {
@@ -2075,6 +2211,7 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         }
     }
 
+    if (soft && soft_on_ && !soft_over_ && OpenSoft()) soft_stencil_ = SoftStencilOf(s);
     // everything the draw streams goes in first: a full ring may submit, the render pass begins after
     GuestSize size;
     SurfaceSize(bound_rt_ ? s.rt : s.zs, size.w, size.h);
@@ -2118,6 +2255,11 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
         std::memcpy(ib.cpu, a.index_src, ibytes);
     }
 
+    if (soft_over_) {
+        bound_rt_ = &soft_rt_;
+        bound_ds_ = &soft_ds_;
+        soft_draw_ = true;
+    }
     Inside(bound_rt_, bound_ds_);
     {
         auto timed = Time(kStages);
@@ -2164,13 +2306,214 @@ void VkBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t cou
     }
     {
         auto timed = Time(kDraw);
+        if (pixels_on_) {  // and its pixel shader beside the shots
+            char name[48];
+            std::snprintf(name, sizeof(name), "ps_%016llX.hlsl", (unsigned long long)sh.pkey);
+            std::filesystem::path file = port::HomeDir() / "shots" / name;
+            if (!std::filesystem::exists(file)) std::ofstream(file) << PixelHlsl(pk);
+        }
+        if (pixels_on_) PixelsBegin(s, bound_rt_, a.index_count ? a.index_count : a.draw_count, sh.pkey);
+        SoftCount& sc = soft_count_[soft_frame_];
+        const bool counted = soft && soft_counting_ && !pixels_on_ && sc.n < kSoftQueries;
+        if (counted) {
+            sc.weight[sc.n] = 1.0f / (float(bound_rt_->w) * float(bound_rt_->h));
+            fn.vkCmdBeginQuery(Cmd(), soft_pool_, soft_frame_ * kSoftQueries + sc.n, 0);
+        }
         if (a.index_count) {
             fn.vkCmdBindIndexBuffer(Cmd(), ib.buffer, ib.off, a.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
             fn.vkCmdDrawIndexed(Cmd(), a.index_count, 1, 0, a.base_vertex, 0);
         } else {
             fn.vkCmdDraw(Cmd(), a.draw_count, 1, 0, 0);
         }
+        if (counted) fn.vkCmdEndQuery(Cmd(), soft_pool_, soft_frame_ * kSoftQueries + sc.n++);
+        if (pixels_open_) PixelsEnd();
     }
+    if (soft_draw_) {
+        soft_draw_ = false;
+        bound_rt_ = soft_over_;
+        bound_ds_ = soft_from_;
+    }
+}
+
+// a soft sprite: blended by its alpha over the frame, tested against the depth and not written to it, its texture not
+// one the GPU draws. Small textures are sparks and rain, sharp at the full size
+bool VkBackend::SoftDraw(const State& s, const Assembled& a) {
+    if (soft_failed_ || !bound_rt_ || !bound_ds_ || bound_rt_->gw != guest_w_ || bound_rt_->gh != guest_h_) return false;
+    if (a.topology != Topology::Triangles || a.strip || !s.rs[kRsZEnable]) return false;
+    // a stencil written where the draw fails could not be made up for afterwards
+    if (s.rs[kRsStencilEnable] && (StencilOp(s.rs[kRsStencilFail]) != VK_STENCIL_OP_KEEP ||
+                                   StencilOp(SimpleState(s, kMStencilZFail)) != VK_STENCIL_OP_KEEP))
+        return false;
+    if (SimpleState(s, kMZWriteEnable) || !SimpleState(s, kMBlendEnable) || SimpleState(s, kMSrcBlend) != 0x302 ||
+        SimpleState(s, kMDestBlend) != 0x303 || SimpleState(s, kMBlendOp) != 0x8006 ||
+        (SimpleState(s, kMColorWriteEnable) & 0x00010101) != 0x00010101 || SimpleState(s, kMSolidOffsetEnable))
+        return false;
+    TextureDesc t;
+    if (!s.textures[0] || !Describe(s.textures[0], t) || t.width < 128 || t.height < 128) return false;
+    for (uint32_t header : s.textures) {
+        TextureDesc d;
+        if (!header || !Describe(header, d)) continue;
+        if (targets_.count(TargetKey(d.data, false)) || targets_.count(TargetKey(d.data, true))) return false;
+    }
+    return true;
+}
+
+VkBackend::SoftStencil VkBackend::SoftStencilOf(const State& s) {
+    SoftStencil t;
+    t.alpha = SimpleState(s, kMColorWriteEnable) >> 24 & 1;
+    if (!s.rs[kRsStencilEnable]) return t;
+    t.on = 1;
+    t.func = SimpleState(s, kMStencilFunc);
+    t.ref = SimpleState(s, kMStencilRef) & 0xFF;
+    t.mask = SimpleState(s, kMStencilMask) & 0xFF;
+    t.write = SimpleState(s, kMStencilWriteMask) & 0xFF;
+    t.pass = SimpleState(s, kMStencilPass);
+    return t;
+}
+
+bool VkBackend::OpenSoft() {
+    for (Resolved* r : {&soft_vs_, &soft_depth_, &soft_merge_}) {
+        if (!r->obj) Lookup(*r);
+        if (!r->obj) {
+            if (!r->hash) soft_failed_ = true;
+            return false;
+        }
+    }
+    Target &rt = *bound_rt_, &ds = *bound_ds_;
+    const uint32_t w = (rt.w + 1) / 2, h = (rt.h + 1) / 2;
+    if (soft_rt_.w != w || soft_rt_.h != h) {
+        Outside();
+        for (Target* t : {&soft_rt_, &soft_ds_}) {
+            const bool depth = t == &soft_ds_;
+            Retire(t->img);
+            t->w = t->h = 0;
+            if (!dev_.CreateImage(t->img, depth ? dev_.depth_format : kColourFormat, w, h, 1, 1, 1,
+                                  depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+                                        : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+                soft_failed_ = true;
+                return false;
+            }
+            InitLayout(t->img);
+            t->depth = depth;
+            t->gw = rt.gw;
+            t->gh = rt.gh;
+            t->w = w;
+            t->h = h;
+        }
+        LOGI("vk: a soft layer of %ux%u", w, h);
+    }
+    const float p[4] = {float(rt.w), float(rt.h), float(w), float(h)};
+    DrawPost(soft_ds_.img, w, h, false, soft_vs_, soft_depth_, p, sizeof(p), {ds.img.view}, Post::Depth);
+    // nothing yet, and all of the frame showing through
+    VkClearColorValue none{{0, 0, 0, 1}};
+    VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    fn.vkCmdClearColorImage(Cmd(), soft_rt_.img.image, VK_IMAGE_LAYOUT_GENERAL, &none, 1, &all);
+    pending_ = true;
+    soft_over_ = &rt;
+    soft_from_ = &ds;
+    return true;
+}
+
+void VkBackend::CloseSoft() {
+    if (!soft_over_) return;
+    Target &rt = *soft_over_, &ds = *soft_from_;
+    soft_over_ = soft_from_ = nullptr;
+    const float p[4] = {float(rt.w), float(rt.h), float(soft_rt_.w), float(soft_rt_.h)};
+    DrawPost(rt.img, rt.w, rt.h, false, soft_vs_, soft_merge_, p, sizeof(p),
+             {ds.img.view, soft_rt_.img.view, soft_ds_.img.view}, Post::Over, &ds.img);
+}
+
+// at a present: how much a frame a few back painted with soft draws, read without waiting, decides for the next ones
+void VkBackend::CountSoft() {
+    static const int mode = [] {
+        const char* e = std::getenv("SCDA_SOFT");
+        return e ? std::atoi(e) : 1;  // 0: never, 2: always
+    }();
+    if (!mode || soft_failed_) {
+        soft_on_ = soft_counting_ = false;
+        return;
+    }
+    if (!soft_pool_) {
+        VkQueryPoolCreateInfo ci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        ci.queryType = VK_QUERY_TYPE_OCCLUSION;
+        ci.queryCount = kSoftFrames * kSoftQueries;
+        if (fn.vkCreateQueryPool(dev_.dev, &ci, nullptr, &soft_pool_) != VK_SUCCESS) {
+            soft_failed_ = true;
+            return;
+        }
+    }
+    if (soft_counting_) soft_count_[soft_frame_].serial = serial_;
+    const uint32_t next = (soft_frame_ + 1) % kSoftFrames;
+    SoftCount& c = soft_count_[next];
+    Poll();
+    soft_counting_ = c.serial <= done_;
+    if (!soft_counting_) return;  // the GPU is not there yet: this frame goes uncounted
+    float screens = 0;
+    uint64_t px[kSoftQueries] = {};
+    if (c.n && fn.vkGetQueryPoolResults(dev_.dev, soft_pool_, next * kSoftQueries, c.n, sizeof(px), px, 8,
+                                        VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+        for (uint32_t i = 0; i < c.n; i++) screens += float(px[i]) * c.weight[i];
+    const bool on = mode == 2 || screens >= (soft_on_ ? kSoftOff : kSoftOn);
+    if (on != soft_on_) LOG_FIRST(8, "vk: soft layer %s, %.1f screens of soft sprites", on ? "on" : "off", screens);
+    soft_on_ = on;
+    c.n = 0;
+    soft_frame_ = next;
+    Outside();
+    fn.vkCmdResetQueryPool(Cmd(), soft_pool_, next * kSoftQueries, kSoftQueries);
+}
+
+constexpr uint32_t kPixelQueries = 4096;
+
+void VkBackend::PixelsBegin(const State& s, const Target* rt, uint32_t verts, uint64_t key) {
+    if (counted_.size() >= kPixelQueries) return;
+    CountedDraw d{rt ? rt->w : 0, rt ? rt->h : 0, verts, s.simple[0x304 / 4], s.simple[0x344 / 4], s.simple[0x348 / 4],
+                  s.simple[0x30C / 4], s.simple[0x35C / 4], {}, key};
+    for (int i = 0; i < 4; i++) {
+        TextureDesc t;
+        if (s.textures[i] && Describe(s.textures[i], t)) d.tex[i][0] = t.width, d.tex[i][1] = t.height;
+    }
+    fn.vkCmdBeginQuery(Cmd(), pixels_pool_, uint32_t(counted_.size()), VK_QUERY_CONTROL_PRECISE_BIT);
+    counted_.push_back(d);
+    pixels_open_ = true;
+}
+
+void VkBackend::PixelsEnd() {
+    fn.vkCmdEndQuery(Cmd(), pixels_pool_, uint32_t(counted_.size() - 1));
+    pixels_open_ = false;
+}
+
+// at a present, nothing recorded since: the counted frame's draws, then whether the next one is counted
+void VkBackend::PixelsReport() {
+    static const uint64_t every = [] {
+        const char* e = std::getenv("SCDA_DRAW_PIXELS");
+        return e ? std::strtoull(e, nullptr, 10) : 0ull;
+    }();
+    if (!every) return;
+    if (pixels_on_) {
+        pixels_on_ = false;
+        WaitSerial(Submit());
+        std::vector<uint64_t> px(counted_.size());
+        if (!px.empty())
+            fn.vkGetQueryPoolResults(dev_.dev, pixels_pool_, 0, uint32_t(px.size()), px.size() * 8, px.data(), 8,
+                                     VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        for (size_t i = 0; i < px.size(); i++) {
+            const CountedDraw& d = counted_[i];
+            LOGR("pixels: draw %zu %ux%u verts %u px %llu blend %u %X/%X z %u/%u tex %ux%u %ux%u %ux%u %ux%u ps %016llX", i, d.w,
+                 d.h, d.verts, (unsigned long long)px[i], d.blend, d.src, d.dst, d.ztest, d.zwrite, d.tex[0][0], d.tex[0][1],
+                 d.tex[1][0], d.tex[1][1], d.tex[2][0], d.tex[2][1], d.tex[3][0], d.tex[3][1], (unsigned long long)d.key);
+        }
+        counted_.clear();
+    }
+    if (presents_ % every) return;
+    if (!pixels_pool_) {
+        VkQueryPoolCreateInfo ci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        ci.queryType = VK_QUERY_TYPE_OCCLUSION;
+        ci.queryCount = kPixelQueries;
+        if (fn.vkCreateQueryPool(dev_.dev, &ci, nullptr, &pixels_pool_) != VK_SUCCESS) return;
+    }
+    Outside();
+    fn.vkCmdResetQueryPool(Cmd(), pixels_pool_, 0, kPixelQueries);
+    pixels_on_ = true;
 }
 
 void VkBackend::ClearTargets(Target* rt, Target* ds, const State& s, uint32_t count, const uint8_t* rects,
@@ -2227,6 +2570,7 @@ void VkBackend::ClearTargets(Target* rt, Target* ds, const State& s, uint32_t co
 void VkBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint32_t flags, uint32_t color, float z,
                       uint32_t stencil) {
     auto timed = Time(kClear);
+    CloseSoft();
     Target* rt = (flags & kClearTarget) ? EnsureTarget(s.rt, false) : nullptr;
     Target* ds = (flags & (kClearZ | kClearStencil)) ? EnsureTarget(s.zs, true) : nullptr;
     if (rt || ds) ClearTargets(rt, ds, s, count, rects, flags, color, z, stencil);
@@ -2235,6 +2579,7 @@ void VkBackend::Clear(const State& s, uint32_t count, const uint8_t* rects, uint
 void VkBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uint32_t src_rects,
                      uint32_t dst_points) {
     auto timed = Time(kCopy);
+    CloseSoft();
     Target* src_t = FindTarget(src, false);
     // pixels the CPU made: the copy happens in memory, textures and targets pick it up from there
     if (!src_t || !src_t->drawn) {
@@ -2294,6 +2639,7 @@ void VkBackend::Copy(const Surface& src, const Surface& dst, uint32_t count, uin
 // the CPU reads a surface the GPU drew: bring the pixels back
 void VkBackend::Sync(uint32_t data, uint32_t) {
     auto timed = Time(kSync);
+    CloseSoft();
     auto it = targets_.find(TargetKey(data, false));
     if (it == targets_.end() || !it->second.drawn) return;
     Target& t = it->second;
@@ -2332,7 +2678,7 @@ bool VkBackend::DeliverLate(uint32_t data) {
     for (int i = 0; i < kLateSlots; i++) {
         // a signalled fence is this slot's command buffer done, or a later one on the same queue
         bool finished = l.done[i] || (l.serial[i] && fn.vkGetFenceStatus(dev_.dev, l.fence[i]) == VK_SUCCESS);
-        bool recent = now - l.frame[i] <= uint64_t(kLateSlots) + 1;
+        bool recent = now - l.frame[i] <= kLateAge;
         if (finished && recent && (best < 0 || l.seq[i] > l.seq[best])) best = i;
     }
     if (best < 0) return false;
@@ -2349,6 +2695,7 @@ bool VkBackend::DeliverLate(uint32_t data) {
 }
 
 void VkBackend::RecordLate(uint32_t data) {
+    CloseSoft();
     auto it = targets_.find(TargetKey(data, false));
     if (it == targets_.end()) return;
     Target& t = it->second;
@@ -2368,10 +2715,17 @@ void VkBackend::RecordLate(uint32_t data) {
     CopyLate(l, t);
 }
 
-// a copy for a later lock, unless the GPU is a whole ring behind
+// a copy for a later lock, unless the GPU still writes every slot. The newest finished copy is never written over: with
+// the GPU behind it is the only one a lock can have, and without it the title waits for the whole queue
 void VkBackend::CopyLate(Late& l, Target& t) {
-    uint32_t slot = l.next;
-    if (l.serial[slot]) return;
+    int newest = -1, slot = -1;
+    for (int i = 0; i < kLateSlots; i++) {
+        if (l.done[i] && (newest < 0 || l.seq[i] > l.seq[newest])) newest = i;
+    }
+    for (int i = 0; i < kLateSlots && slot < 0; i++) {
+        if (!l.serial[i] && i != newest) slot = i;
+    }
+    if (slot < 0) return;
     VkDeviceSize bytes = VkDeviceSize(t.gw) * t.gh * 4;
     if (!l.buf[slot].buffer &&
         !dev_.CreateBuffer(l.buf[slot], bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, true, true)) {
@@ -2396,7 +2750,6 @@ void VkBackend::CopyLate(Late& l, Target& t) {
     l.done[slot] = false;
     l.seq[slot] = ++late_seq_;
     l.frame[slot] = presents_;
-    l.next = (slot + 1) % kLateSlots;
 }
 
 void VkBackend::CountFps() {
@@ -2500,6 +2853,8 @@ bool VkBackend::Swapchain() {
 
 void VkBackend::Present(const Surface& front, bool pillarbox) {
     auto timed = Time(kPresent);
+    CloseSoft();
+    CountSoft();
     const app::Settings& set = app::Get();
     uint32_t bw, bh;
     port::DrawableSize(bw, bh);
@@ -2648,6 +3003,7 @@ void VkBackend::Present(const Surface& front, bool pillarbox) {
     ReleaseOldTextures();
     ReleaseParked();
     CountFps();
+    PixelsReport();
 }
 
 }  // namespace

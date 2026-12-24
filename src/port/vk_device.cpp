@@ -189,6 +189,7 @@ bool Device::CreateDevice() {
     on.pNext = &v13_on;
     on.features.samplerAnisotropy = have.features.samplerAnisotropy;
     on.features.fillModeNonSolid = have.features.fillModeNonSolid;
+    on.features.occlusionQueryPrecise = have.features.occlusionQueryPrecise;  // SCDA_DRAW_PIXELS
     on.features.textureCompressionBC = have.features.textureCompressionBC;
     if (!have.features.textureCompressionBC) LOGW("vk: %s has no DXT textures", props.deviceName);
     max_anisotropy = have.features.samplerAnisotropy ? props.limits.maxSamplerAnisotropy : 1.0f;
