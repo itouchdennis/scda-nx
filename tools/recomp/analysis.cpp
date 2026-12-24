@@ -605,7 +605,7 @@ std::vector<uint32_t> Analysis::Body(uint32_t entry) const {
         uint32_t va = work.back();
         work.pop_back();
         if (seen.count(va)) continue;
-        if (va != entry && functions.count(va)) continue;
+        if (va != entry && functions.count(va) && !fragments.count(va)) continue;
         auto it = insns_.find(va);
         if (it == insns_.end()) continue;
         seen.insert(va);

@@ -60,12 +60,37 @@ extern "C" __attribute__((used)) inline int _fltused = 0;
 #define X86_FUNC(name) extern "C" X86_HOST_EXPORT void name(X86Context& __restrict ctx, uint8_t* base)
 #define X86_EXTERN_FUNC(name) extern "C" void name(X86Context& __restrict ctx, uint8_t* base)
 
-#define X86_PUSH32(v)            \
-    do {                         \
-        uint32_t _v = (v);       \
-        ctx.esp -= 4;            \
-        X86_MEM32(ctx.esp) = _v; \
+// The generated functions keep the guest's registers in locals named after them (tools/recomp/regflow.h)
+#define X86_PUSH(v)          \
+    do {                     \
+        uint32_t _v = (v);   \
+        esp -= 4;            \
+        X86_MEM32(esp) = _v; \
     } while (0)
+
+// What the recompiler worked out about calls. X86_CHECK_CALLS builds (tests) compare it with what happens: esp after a
+// direct call and after one through a pointer (from the function's entry), and that no function called through a
+// pointer reads ebx, esi or edi from its caller.
+#ifdef X86_CHECK_CALLS
+#include <cstdio>
+#define X86_NOTE(bad, kind, va, by)                                                                                   \
+    if (static bool told = false; (bad) && !told) {                                                                   \
+        told = true;                                                                                                  \
+        std::fprintf(stderr, "X86_CHECK_CALLS %s: %s %X, esp off by %d\n", __func__, kind, unsigned(va), by);         \
+    }
+#define X86_ENTRY() const uint32_t entry_esp = esp
+#define X86_AFTER_CALL(n) \
+    esp += (n);           \
+    X86_NOTE(ctx.esp != esp, "direct", 0, int(ctx.esp - esp))
+#define X86_BY_POINTER() (ctx.ebx = 0xDEAD0003u, ctx.esi = 0xDEAD0006u, ctx.edi = 0xDEAD0007u)
+#define X86_DEPTH(n, va) \
+    X86_NOTE(esp - entry_esp != uint32_t(n), "pointer", va, int(esp - entry_esp) - (n))
+#else
+#define X86_ENTRY()
+#define X86_AFTER_CALL(n) esp += (n)
+#define X86_BY_POINTER()
+#define X86_DEPTH(n, va)
+#endif
 
 #define X86_SAVE_FLAGS() (ctx.cf = cf, ctx.zf = zf, ctx.sf = sf, ctx.of = of, ctx.pf = pf)
 #define X86_LOAD_FLAGS() uint32_t cf = ctx.cf, zf = ctx.zf, sf = ctx.sf, of = ctx.of, pf = ctx.pf
@@ -150,7 +175,11 @@ inline void x87_push(X86Context& ctx, double v) {
     ctx.top = (ctx.top - 1) & 7;
     ctx.st[ctx.top] = v;
 }
-inline void x87_pop(X86Context& ctx) { ctx.top = (ctx.top + 1) & 7; }
+inline double x87_take(X86Context& ctx) {
+    double v = ctx.st[ctx.top & 7];
+    ctx.top = (ctx.top + 1) & 7;
+    return v;
+}
 
 // C0 bit 8, C2 bit 10, C3 bit 14
 inline void x87_compare(X86Context& ctx, double a, double b) {
@@ -162,8 +191,10 @@ inline void x87_compare(X86Context& ctx, double a, double b) {
     ctx.fsw = uint16_t((ctx.fsw & ~0x4500) | c);
 }
 
-// TOP lives in status word bits 11 to 13
-inline uint16_t x87_status(X86Context& ctx) { return uint16_t((ctx.fsw & ~0x3800) | ((ctx.top & 7) << 11)); }
+// TOP lives in status word bits 11 to 13; the recompiled function holds the top values itself (codegen_fp.cpp)
+inline uint16_t x87_status(X86Context& ctx, uint32_t held) {
+    return uint16_t((ctx.fsw & ~0x3800) | (((ctx.top - held) & 7) << 11));
+}
 
 inline double x87_round(X86Context& ctx, double v) {
     switch ((ctx.fcw >> 10) & 3) {  // control word RC field
@@ -225,9 +256,8 @@ inline void x87_store80(uint8_t* p, double v) {
     std::memcpy(p + 8, &se, 2);
 }
 
-inline uint32_t x87_examine(X86Context& ctx) {
+inline void x87_examine(X86Context& ctx, double v) {
     // FXAM class into C3 C2 C0, C1 = sign
-    double v = X87_ST(0);
     uint16_t c;
     if (std::isnan(v)) c = 0x0100;
     else if (std::isinf(v)) c = 0x0500;
@@ -236,7 +266,6 @@ inline uint32_t x87_examine(X86Context& ctx) {
     else c = 0x0400;
     if (std::signbit(v)) c |= 0x0200;
     ctx.fsw = uint16_t((ctx.fsw & ~0x4700) | c);
-    return 0;
 }
 
 inline float sse_min(float a, float b) { return a < b ? a : b; }
@@ -313,40 +342,37 @@ inline uint64_t mmx_map2(uint64_t a, uint64_t b, F f) {
 }
 
 // rep movs: element by element semantics, fast path when the ranges cannot interfere
-inline void x86_rep_movs(X86Context& ctx, uint8_t* base, uint32_t w) {
-    uint32_t n = ctx.ecx;
+inline void x86_rep_movs(const X86Context& ctx, uint8_t* base, uint32_t& ecx, uint32_t& esi, uint32_t& edi, uint32_t w) {
+    uint32_t n = ecx;
     if (!n) return;
     uint32_t bytes = n * w;
-    if (!ctx.df && (ctx.edi - ctx.esi >= bytes || ctx.edi <= ctx.esi)) {
-        std::memmove(base + ctx.edi, base + ctx.esi, bytes);
-        ctx.esi += bytes;
-        ctx.edi += bytes;
-        ctx.ecx = 0;
+    ecx = 0;
+    if (!ctx.df && (edi - esi >= bytes || edi <= esi)) {
+        std::memmove(base + edi, base + esi, bytes);
+        esi += bytes;
+        edi += bytes;
         return;
     }
     int32_t d = ctx.df ? -int32_t(w) : int32_t(w);
     for (; n; n--) {
-        std::memcpy(base + ctx.edi, base + ctx.esi, w);
-        ctx.esi += d;
-        ctx.edi += d;
+        std::memcpy(base + edi, base + esi, w);
+        esi += d;
+        edi += d;
     }
-    ctx.ecx = 0;
 }
 
-inline void x86_rep_stos(X86Context& ctx, uint8_t* base, uint32_t w) {
-    uint32_t n = ctx.ecx;
+inline void x86_rep_stos(const X86Context& ctx, uint8_t* base, uint32_t eax, uint32_t& ecx, uint32_t& edi, uint32_t w) {
+    uint32_t n = ecx;
     if (!n) return;
+    ecx = 0;
     if (!ctx.df && w == 1) {
-        std::memset(base + ctx.edi, uint8_t(ctx.eax), n);
-        ctx.edi += n;
-        ctx.ecx = 0;
+        std::memset(base + edi, uint8_t(eax), n);
+        edi += n;
         return;
     }
     int32_t d = ctx.df ? -int32_t(w) : int32_t(w);
-    uint32_t v = ctx.eax;
     for (; n; n--) {
-        std::memcpy(base + ctx.edi, &v, w);
-        ctx.edi += d;
+        std::memcpy(base + edi, &eax, w);
+        edi += d;
     }
-    ctx.ecx = 0;
 }

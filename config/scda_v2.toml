@@ -12,6 +12,15 @@ code_sections = [".text", "XNET", "XONLINE", "D3D", "D3DX", "XGRPH", "DSOUND", "
 
 [functions]
 
+# registers a host function reads that the guest's own function does not (tools/check_host_reads.py finds them)
+[host_reads]
+0x51673 = "ebp"
+0xEE9D1 = "ecx"
+0x216CFD = "ebx"
+0x2915C1 = "ecx"
+0x2EF9A1 = "ebx"
+0x4AE0A7 = "ebp"
+
 # functions the host replaces or calls by name, 0 where the image has none
 [symbols]
 _CIacos                                              = 0x36872C

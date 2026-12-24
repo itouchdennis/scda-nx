@@ -26,10 +26,9 @@ bool Upright(uint32_t rotator) { return !(R32(rotator) & 0xFFFF) && !(R32(rotato
 // mesh instance root motion (thiscall: out location delta, out rotation delta, new frame, to world, delta time)
 X86_EXTERN_FUNC(__imp__sub_00216CFD);
 X86_FUNC(sub_00216CFD) {
-    uint32_t instance = ctx.ecx;
+    uint32_t instance = ctx.ecx, actor = ctx.ebx;
     uint32_t ret = R32(ctx.esp), out = R32(ctx.esp + 8), world = R32(ctx.esp + 0x10);
     __imp__sub_00216CFD(ctx, base);
-    uint32_t actor = ctx.ebx;
     if (ret != kRootMotionCall || !ctx.eax || !world || !out) return;
     if (!Upright(instance + kMeshDelta) || !Upright(actor + kRotation)) return;
     int32_t exact = int32_t(R32(instance + kMeshDelta + 4));

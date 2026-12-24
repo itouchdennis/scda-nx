@@ -247,26 +247,26 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
                 unsigned w = ops[0].size;
                 if (w == 8) {
                     if (sgn)
-                        emit(F("int16_t p = (int16_t)((int8_t)ctx.eax * (int8_t)%s); ctx.eax = (ctx.eax & 0xFFFF0000u) | (uint16_t)p; cf = of = p != (int8_t)p;",
+                        emit(F("int16_t p = (int16_t)((int8_t)eax * (int8_t)%s); eax = (eax & 0xFFFF0000u) | (uint16_t)p; cf = of = p != (int8_t)p;",
                                Read(ops[0], ea).c_str()));
                     else
-                        emit(F("uint16_t p = (uint16_t)((uint8_t)ctx.eax * (uint8_t)%s); ctx.eax = (ctx.eax & 0xFFFF0000u) | p; cf = of = (p >> 8) != 0;",
+                        emit(F("uint16_t p = (uint16_t)((uint8_t)eax * (uint8_t)%s); eax = (eax & 0xFFFF0000u) | p; cf = of = (p >> 8) != 0;",
                                Read(ops[0], ea).c_str()));
                 } else if (w == 16) {
                     if (sgn)
-                        emit(F("int32_t p = (int32_t)(int16_t)ctx.eax * (int16_t)%s; ctx.eax = (ctx.eax & 0xFFFF0000u) | (uint16_t)p; "
-                               "ctx.edx = (ctx.edx & 0xFFFF0000u) | (uint16_t)(p >> 16); cf = of = p != (int16_t)p;",
+                        emit(F("int32_t p = (int32_t)(int16_t)eax * (int16_t)%s; eax = (eax & 0xFFFF0000u) | (uint16_t)p; "
+                               "edx = (edx & 0xFFFF0000u) | (uint16_t)(p >> 16); cf = of = p != (int16_t)p;",
                                Read(ops[0], ea).c_str()));
                     else
-                        emit(F("uint32_t p = (uint32_t)(uint16_t)ctx.eax * (uint16_t)%s; ctx.eax = (ctx.eax & 0xFFFF0000u) | (uint16_t)p; "
-                               "ctx.edx = (ctx.edx & 0xFFFF0000u) | (uint16_t)(p >> 16); cf = of = (p >> 16) != 0;",
+                        emit(F("uint32_t p = (uint32_t)(uint16_t)eax * (uint16_t)%s; eax = (eax & 0xFFFF0000u) | (uint16_t)p; "
+                               "edx = (edx & 0xFFFF0000u) | (uint16_t)(p >> 16); cf = of = (p >> 16) != 0;",
                                Read(ops[0], ea).c_str()));
                 } else {
                     if (sgn)
-                        emit(F("int64_t p = (int64_t)(int32_t)ctx.eax * (int32_t)%s; ctx.eax = (uint32_t)p; ctx.edx = (uint32_t)((uint64_t)p >> 32); cf = of = p != (int32_t)p;",
+                        emit(F("int64_t p = (int64_t)(int32_t)eax * (int32_t)%s; eax = (uint32_t)p; edx = (uint32_t)((uint64_t)p >> 32); cf = of = p != (int32_t)p;",
                                Read(ops[0], ea).c_str()));
                     else
-                        emit(F("uint64_t p = (uint64_t)ctx.eax * (uint32_t)%s; ctx.eax = (uint32_t)p; ctx.edx = (uint32_t)(p >> 32); cf = of = ctx.edx != 0;",
+                        emit(F("uint64_t p = (uint64_t)eax * (uint32_t)%s; eax = (uint32_t)p; edx = (uint32_t)(p >> 32); cf = of = edx != 0;",
                                Read(ops[0], ea).c_str()));
                 }
                 return true;
@@ -284,30 +284,30 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
             std::string trap = F("x86_trap(ctx, 0x%X, \"divide error\");", va);
             if (w == 8) {
                 if (sgn)
-                    emit(F("int16_t n = (int16_t)ctx.eax; int8_t d = (int8_t)%s; if (!d) %s int16_t q = n / d; if (q != (int8_t)q) %s "
-                           "ctx.eax = (ctx.eax & 0xFFFF0000u) | (uint8_t)q | ((uint32_t)(uint8_t)(n %% d) << 8);",
+                    emit(F("int16_t n = (int16_t)eax; int8_t d = (int8_t)%s; if (!d) %s int16_t q = n / d; if (q != (int8_t)q) %s "
+                           "eax = (eax & 0xFFFF0000u) | (uint8_t)q | ((uint32_t)(uint8_t)(n %% d) << 8);",
                            Read(ops[0], ea).c_str(), trap.c_str(), trap.c_str()));
                 else
-                    emit(F("uint16_t n = (uint16_t)ctx.eax; uint8_t d = (uint8_t)%s; if (!d) %s uint16_t q = n / d; if (q > 0xFF) %s "
-                           "ctx.eax = (ctx.eax & 0xFFFF0000u) | (uint8_t)q | ((uint32_t)(uint8_t)(n %% d) << 8);",
+                    emit(F("uint16_t n = (uint16_t)eax; uint8_t d = (uint8_t)%s; if (!d) %s uint16_t q = n / d; if (q > 0xFF) %s "
+                           "eax = (eax & 0xFFFF0000u) | (uint8_t)q | ((uint32_t)(uint8_t)(n %% d) << 8);",
                            Read(ops[0], ea).c_str(), trap.c_str(), trap.c_str()));
             } else if (w == 16) {
                 if (sgn)
-                    emit(F("int32_t n = (int32_t)(((ctx.edx & 0xFFFFu) << 16) | (ctx.eax & 0xFFFFu)); int16_t d = (int16_t)%s; if (!d) %s "
-                           "int32_t q = n / d; if (q != (int16_t)q) %s ctx.eax = (ctx.eax & 0xFFFF0000u) | (uint16_t)q; ctx.edx = (ctx.edx & 0xFFFF0000u) | (uint16_t)(n %% d);",
+                    emit(F("int32_t n = (int32_t)(((edx & 0xFFFFu) << 16) | (eax & 0xFFFFu)); int16_t d = (int16_t)%s; if (!d) %s "
+                           "int32_t q = n / d; if (q != (int16_t)q) %s eax = (eax & 0xFFFF0000u) | (uint16_t)q; edx = (edx & 0xFFFF0000u) | (uint16_t)(n %% d);",
                            Read(ops[0], ea).c_str(), trap.c_str(), trap.c_str()));
                 else
-                    emit(F("uint32_t n = ((ctx.edx & 0xFFFFu) << 16) | (ctx.eax & 0xFFFFu); uint16_t d = (uint16_t)%s; if (!d) %s "
-                           "uint32_t q = n / d; if (q > 0xFFFF) %s ctx.eax = (ctx.eax & 0xFFFF0000u) | (uint16_t)q; ctx.edx = (ctx.edx & 0xFFFF0000u) | (uint16_t)(n %% d);",
+                    emit(F("uint32_t n = ((edx & 0xFFFFu) << 16) | (eax & 0xFFFFu); uint16_t d = (uint16_t)%s; if (!d) %s "
+                           "uint32_t q = n / d; if (q > 0xFFFF) %s eax = (eax & 0xFFFF0000u) | (uint16_t)q; edx = (edx & 0xFFFF0000u) | (uint16_t)(n %% d);",
                            Read(ops[0], ea).c_str(), trap.c_str(), trap.c_str()));
             } else {
                 if (sgn)
-                    emit(F("int64_t n = (int64_t)(((uint64_t)ctx.edx << 32) | ctx.eax); int32_t d = (int32_t)%s; if (!d) %s "
-                           "if (n == INT64_MIN && d == -1) %s int64_t q = n / d; if (q != (int32_t)q) %s ctx.eax = (uint32_t)q; ctx.edx = (uint32_t)(n %% d);",
+                    emit(F("int64_t n = (int64_t)(((uint64_t)edx << 32) | eax); int32_t d = (int32_t)%s; if (!d) %s "
+                           "if (n == INT64_MIN && d == -1) %s int64_t q = n / d; if (q != (int32_t)q) %s eax = (uint32_t)q; edx = (uint32_t)(n %% d);",
                            Read(ops[0], ea).c_str(), trap.c_str(), trap.c_str(), trap.c_str()));
                 else
-                    emit(F("uint64_t n = ((uint64_t)ctx.edx << 32) | ctx.eax; uint32_t d = (uint32_t)%s; if (!d) %s "
-                           "uint64_t q = n / d; if (q > 0xFFFFFFFFull) %s ctx.eax = (uint32_t)q; ctx.edx = (uint32_t)(n %% d);",
+                    emit(F("uint64_t n = ((uint64_t)edx << 32) | eax; uint32_t d = (uint32_t)%s; if (!d) %s "
+                           "uint64_t q = n / d; if (q > 0xFFFFFFFFull) %s eax = (uint32_t)q; edx = (uint32_t)(n %% d);",
                            Read(ops[0], ea).c_str(), trap.c_str(), trap.c_str()));
             }
             return true;
@@ -325,7 +325,7 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
                        W - 1, Szp(W).c_str()));
             return true;
         case ZYDIS_MNEMONIC_CMPXCHG: {
-            std::string acc = W == 8 ? "(uint8_t)ctx.eax" : W == 16 ? "(uint16_t)ctx.eax" : "ctx.eax";
+            std::string acc = W == 8 ? "(uint8_t)eax" : W == 16 ? "(uint16_t)eax" : "eax";
             ZydisRegister accr = W == 8 ? ZYDIS_REGISTER_AL : W == 16 ? ZYDIS_REGISTER_AX : ZYDIS_REGISTER_EAX;
             std::string flags = F("%s r = (%s)(x - a); cf = x < a; of = (uint32_t)(((x ^ a) & (x ^ r)) >> %u) & 1; %s",
                                   T.c_str(), T.c_str(), W - 1, Szp(W).c_str());
@@ -340,9 +340,9 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
             return true;
         }
         case ZYDIS_MNEMONIC_CMPXCHG8B:
-            emit("uint64_t x = ((uint64_t)ctx.edx << 32) | ctx.eax; uint64_t n = ((uint64_t)ctx.ecx << 32) | ctx.ebx; "
+            emit("uint64_t x = ((uint64_t)edx << 32) | eax; uint64_t n = ((uint64_t)ecx << 32) | ebx; "
                  "bool ok = x86_atomic_compare_exchange_n(X86_PTR(uint64_t, ea), &x, n, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); "
-                 "zf = ok; if (!ok) { ctx.eax = (uint32_t)x; ctx.edx = (uint32_t)(x >> 32); }");
+                 "zf = ok; if (!ok) { eax = (uint32_t)x; edx = (uint32_t)(x >> 32); }");
             return true;
 
         case ZYDIS_MNEMONIC_BT:
@@ -392,22 +392,22 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
             return true;
 
         case ZYDIS_MNEMONIC_CBW:
-            Line("\tctx.eax = (ctx.eax & 0xFFFF0000u) | (uint16_t)(int16_t)(int8_t)ctx.eax;");
+            Line("\teax = (eax & 0xFFFF0000u) | (uint16_t)(int16_t)(int8_t)eax;");
             return true;
         case ZYDIS_MNEMONIC_CWDE:
-            Line("\tctx.eax = (uint32_t)(int32_t)(int16_t)ctx.eax;");
+            Line("\teax = (uint32_t)(int32_t)(int16_t)eax;");
             return true;
         case ZYDIS_MNEMONIC_CWD:
-            Line("\tctx.edx = (ctx.edx & 0xFFFF0000u) | ((ctx.eax & 0x8000u) ? 0xFFFFu : 0u);");
+            Line("\tedx = (edx & 0xFFFF0000u) | ((eax & 0x8000u) ? 0xFFFFu : 0u);");
             return true;
         case ZYDIS_MNEMONIC_CDQ:
-            Line("\tctx.edx = (uint32_t)((int32_t)ctx.eax >> 31);");
+            Line("\tedx = (uint32_t)((int32_t)eax >> 31);");
             return true;
         case ZYDIS_MNEMONIC_LAHF:
-            Line("\tctx.eax = (ctx.eax & 0xFFFF00FFu) | ((sf << 7 | zf << 6 | pf << 2 | 2u | cf) << 8);");
+            Line("\teax = (eax & 0xFFFF00FFu) | ((sf << 7 | zf << 6 | pf << 2 | 2u | cf) << 8);");
             return true;
         case ZYDIS_MNEMONIC_SAHF:
-            Line("\t{ uint32_t h = (ctx.eax >> 8) & 0xFF; sf = (h >> 7) & 1; zf = (h >> 6) & 1; pf = (h >> 2) & 1; cf = h & 1; }");
+            Line("\t{ uint32_t h = (eax >> 8) & 0xFF; sf = (h >> 7) & 1; zf = (h >> 6) & 1; pf = (h >> 2) & 1; cf = h & 1; }");
             return true;
         case ZYDIS_MNEMONIC_CLC: Line("\tcf = 0;"); return true;
         case ZYDIS_MNEMONIC_STC: Line("\tcf = 1;"); return true;
@@ -416,56 +416,68 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
         case ZYDIS_MNEMONIC_STD: Line("\tctx.df = 1;"); return true;
 
         case ZYDIS_MNEMONIC_PUSH:
+            if (regs_->dropped.count(va)) {
+                Line("\tesp -= 4;");
+                return true;
+            }
             if (ops[0].size == 16 && ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) {
-                emit(F("uint16_t v = (uint16_t)(%s); ctx.esp -= 2; X86_MEM16(ctx.esp) = v;", Read(ops[0], ea).c_str()));
+                emit(F("uint16_t v = (uint16_t)(%s); esp -= 2; X86_MEM16(esp) = v;", Read(ops[0], ea).c_str()));
             } else {
-                emit(F("uint32_t v = (uint32_t)(%s); X86_PUSH32(v);", Read(ops[0], ea).c_str()));
+                emit(F("uint32_t v = (uint32_t)(%s); X86_PUSH(v);", Read(ops[0], ea).c_str()));
             }
             return true;
         case ZYDIS_MNEMONIC_POP:
+            if (regs_->dropped.count(va)) {
+                Line("\tesp += 4;");
+                return true;
+            }
             if (ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER && ops[0].reg.value >= ZYDIS_REGISTER_ES && ops[0].reg.value <= ZYDIS_REGISTER_GS) {
-                Line("\tctx.esp += 4;");
+                Line("\tesp += 4;");
                 return true;
             }
             if (mem)
-                Line(F("\t{ uint32_t v = X86_MEM32(ctx.esp); ctx.esp += 4; uint32_t ea = %s; %s }", AddrExpr(ops[0]).c_str(),
+                Line(F("\t{ uint32_t v = X86_MEM32(esp); esp += 4; uint32_t ea = %s; %s }", AddrExpr(ops[0]).c_str(),
                        Write(ops[0], "ea", "v").c_str()));
             else if (ops[0].size == 16)
-                Line(F("\t{ uint16_t v = X86_MEM16(ctx.esp); ctx.esp += 2; %s }", RegWrite(ops[0].reg.value, "v").c_str()));
+                Line(F("\t{ uint16_t v = X86_MEM16(esp); esp += 2; %s }", RegWrite(ops[0].reg.value, "v").c_str()));
             else
-                Line(F("\t{ uint32_t v = X86_MEM32(ctx.esp); ctx.esp += 4; %s }", RegWrite(ops[0].reg.value, "v").c_str()));
+                Line(F("\t{ uint32_t v = X86_MEM32(esp); esp += 4; %s }", RegWrite(ops[0].reg.value, "v").c_str()));
             return true;
         case ZYDIS_MNEMONIC_PUSHAD:
-            Line("\t{ uint32_t s = ctx.esp; X86_PUSH32(ctx.eax); X86_PUSH32(ctx.ecx); X86_PUSH32(ctx.edx); X86_PUSH32(ctx.ebx); "
-                 "X86_PUSH32(s); X86_PUSH32(ctx.ebp); X86_PUSH32(ctx.esi); X86_PUSH32(ctx.edi); }");
+            Line("\t{ uint32_t s = esp; X86_PUSH(eax); X86_PUSH(ecx); X86_PUSH(edx); X86_PUSH(ebx); "
+                 "X86_PUSH(s); X86_PUSH(ebp); X86_PUSH(esi); X86_PUSH(edi); }");
             return true;
         case ZYDIS_MNEMONIC_POPAD:
-            Line("\t{ uint32_t s = ctx.esp; ctx.edi = X86_MEM32(s); ctx.esi = X86_MEM32(s + 4); ctx.ebp = X86_MEM32(s + 8); "
-                 "ctx.ebx = X86_MEM32(s + 16); ctx.edx = X86_MEM32(s + 20); ctx.ecx = X86_MEM32(s + 24); ctx.eax = X86_MEM32(s + 28); ctx.esp = s + 32; }");
+            Line("\t{ uint32_t s = esp; edi = X86_MEM32(s); esi = X86_MEM32(s + 4); ebp = X86_MEM32(s + 8); "
+                 "ebx = X86_MEM32(s + 16); edx = X86_MEM32(s + 20); ecx = X86_MEM32(s + 24); eax = X86_MEM32(s + 28); esp = s + 32; }");
             return true;
         case ZYDIS_MNEMONIC_PUSHFD:  // bit 1 always reads 1, IF (0x200) always set, AC and ID kept in xflags
-            Line("\tX86_PUSH32(cf | 2u | pf << 2 | zf << 6 | sf << 7 | 0x200u | ctx.df << 10 | of << 11 | ctx.xflags);");
+            Line("\tX86_PUSH(cf | 2u | pf << 2 | zf << 6 | sf << 7 | 0x200u | ctx.df << 10 | of << 11 | ctx.xflags);");
             return true;
         case ZYDIS_MNEMONIC_POPFD:
-            Line("\t{ uint32_t f = X86_MEM32(ctx.esp); ctx.esp += 4; cf = f & 1; pf = (f >> 2) & 1; zf = (f >> 6) & 1; sf = (f >> 7) & 1; "
+            Line("\t{ uint32_t f = X86_MEM32(esp); esp += 4; cf = f & 1; pf = (f >> 2) & 1; zf = (f >> 6) & 1; sf = (f >> 7) & 1; "
                  "ctx.df = (f >> 10) & 1; of = (f >> 11) & 1; ctx.xflags = f & 0x240000u; }");
             return true;
         case ZYDIS_MNEMONIC_LEAVE:
-            Line("\tctx.esp = ctx.ebp; ctx.ebp = X86_MEM32(ctx.esp); ctx.esp += 4;");
+            if (regs_->dropped.count(va)) {
+                Line("\tesp = ebp + 4;");
+                return true;
+            }
+            Line("\tesp = ebp; ebp = X86_MEM32(esp); esp += 4;");
             return true;
         case ZYDIS_MNEMONIC_ENTER:
             if (ops[1].imm.value.u != 0) return false;
-            Line(F("\tX86_PUSH32(ctx.ebp); ctx.ebp = ctx.esp; ctx.esp -= %uu;", uint32_t(ops[0].imm.value.u)));
+            Line(F("\tX86_PUSH(ebp); ebp = esp; esp -= %uu;", uint32_t(ops[0].imm.value.u)));
             return true;
         case ZYDIS_MNEMONIC_XLAT:
-            Line("\tctx.eax = (ctx.eax & 0xFFFFFF00u) | X86_MEM8(ctx.ebx + (uint8_t)ctx.eax);");
+            Line("\teax = (eax & 0xFFFFFF00u) | X86_MEM8(ebx + (uint8_t)eax);");
             return true;
 
         case ZYDIS_MNEMONIC_RDTSC:
-            Line("\t{ uint64_t t = x86_rdtsc(); ctx.eax = (uint32_t)t; ctx.edx = (uint32_t)(t >> 32); }");
+            Line("\t{ uint64_t t = x86_rdtsc(); eax = (uint32_t)t; edx = (uint32_t)(t >> 32); }");
             return true;
         case ZYDIS_MNEMONIC_CPUID:
-            Line("\tx86_cpuid(ctx);");
+            Line("\tctx.eax = eax; x86_cpuid(ctx); eax = ctx.eax; ecx = ctx.ecx; edx = ctx.edx; ebx = ctx.ebx;");
             return true;
         case ZYDIS_MNEMONIC_INT3:
         case ZYDIS_MNEMONIC_UD2:
@@ -486,7 +498,7 @@ bool CodeGen::EmitInteger(uint32_t va, const ZydisDecodedInstruction& in, const 
         case ZYDIS_MNEMONIC_RDMSR:
         case ZYDIS_MNEMONIC_WRMSR:
         case ZYDIS_MNEMONIC_INVLPG:
-            if (m == ZYDIS_MNEMONIC_IN) Line("\tctx.eax = 0;");
+            if (m == ZYDIS_MNEMONIC_IN) Line("\teax = 0;");
             Line(F("\tx86_priv(ctx, 0x%X, \"%s\");", va, ZydisMnemonicGetString(m)));
             return true;
         default:
@@ -532,29 +544,29 @@ bool CodeGen::EmitString(uint32_t va, const ZydisDecodedInstruction& in, const Z
     std::string T = CType(w * 8);
     std::string M = w == 1 ? "X86_MEM8" : w == 2 ? "X86_MEM16" : "X86_MEM32";
     std::string step = F("int32_t d = ctx.df ? -%u : %u;", w, w);
-    std::string acc = w == 1 ? "(uint8_t)ctx.eax" : w == 2 ? "(uint16_t)ctx.eax" : "ctx.eax";
+    std::string acc = w == 1 ? "(uint8_t)eax" : w == 2 ? "(uint16_t)eax" : "eax";
     std::string cmpflags = F("%s r = (%s)(a - b); cf = a < b; of = (uint32_t)(((a ^ b) & (a ^ r)) >> %u) & 1; "
                              "zf = r == 0; sf = (uint32_t)(r >> %u) & 1; pf = X86_PARITY(r);",
                              T.c_str(), T.c_str(), w * 8 - 1, w * 8 - 1);
     std::string s;
     if (!std::strcmp(kind, "movs")) {
-        if (rep) s = F("x86_rep_movs(ctx, base, %u);", w);
-        else s = F("%s %s(ctx.edi) = %s(ctx.esi); ctx.esi += d; ctx.edi += d;", step.c_str(), M.c_str(), M.c_str());
+        if (rep) s = F("x86_rep_movs(ctx, base, ecx, esi, edi, %u);", w);
+        else s = F("%s %s(edi) = %s(esi); esi += d; edi += d;", step.c_str(), M.c_str(), M.c_str());
     } else if (!std::strcmp(kind, "stos")) {
-        if (rep) s = F("x86_rep_stos(ctx, base, %u);", w);
-        else s = F("%s %s(ctx.edi) = (%s)ctx.eax; ctx.edi += d;", step.c_str(), M.c_str(), T.c_str());
+        if (rep) s = F("x86_rep_stos(ctx, base, eax, ecx, edi, %u);", w);
+        else s = F("%s %s(edi) = (%s)eax; edi += d;", step.c_str(), M.c_str(), T.c_str());
     } else if (!std::strcmp(kind, "lods")) {
-        std::string wr = w == 1 ? "ctx.eax = (ctx.eax & 0xFFFFFF00u) | v;" : w == 2 ? "ctx.eax = (ctx.eax & 0xFFFF0000u) | v;" : "ctx.eax = v;";
-        std::string body = F("%s v = %s(ctx.esi); %s ctx.esi += d;", T.c_str(), M.c_str(), wr.c_str());
-        s = rep ? step + " while (ctx.ecx) { " + body + " ctx.ecx--; }" : step + " " + body;
+        std::string wr = w == 1 ? "eax = (eax & 0xFFFFFF00u) | v;" : w == 2 ? "eax = (eax & 0xFFFF0000u) | v;" : "eax = v;";
+        std::string body = F("%s v = %s(esi); %s esi += d;", T.c_str(), M.c_str(), wr.c_str());
+        s = rep ? step + " while (ecx) { " + body + " ecx--; }" : step + " " + body;
     } else if (!std::strcmp(kind, "cmps")) {
-        std::string body = F("%s a = %s(ctx.esi), b = %s(ctx.edi); ctx.esi += d; ctx.edi += d; %s", T.c_str(), M.c_str(),
+        std::string body = F("%s a = %s(esi), b = %s(edi); esi += d; edi += d; %s", T.c_str(), M.c_str(),
                              M.c_str(), cmpflags.c_str());
-        if (rep) s = step + " while (ctx.ecx) { " + body + " ctx.ecx--; if (" + (repne ? "zf" : "!zf") + ") break; }";
+        if (rep) s = step + " while (ecx) { " + body + " ecx--; if (" + (repne ? "zf" : "!zf") + ") break; }";
         else s = step + " " + body;
     } else {
-        std::string body = F("%s a = %s, b = %s(ctx.edi); ctx.edi += d; %s", T.c_str(), acc.c_str(), M.c_str(), cmpflags.c_str());
-        if (rep) s = step + " while (ctx.ecx) { " + body + " ctx.ecx--; if (" + (repne ? "zf" : "!zf") + ") break; }";
+        std::string body = F("%s a = %s, b = %s(edi); edi += d; %s", T.c_str(), acc.c_str(), M.c_str(), cmpflags.c_str());
+        if (rep) s = step + " while (ecx) { " + body + " ecx--; if (" + (repne ? "zf" : "!zf") + ") break; }";
         else s = step + " " + body;
     }
     (void)repe;

@@ -29,9 +29,51 @@ static void WriteIfChanged(const fs::path& p, const std::string& text) {
     out << text;
 }
 
+void CodeGen::EmitBody(uint32_t entry, const std::vector<uint32_t>& body, const std::set<uint32_t>& targets) {
+    pending_.valid = false;
+    x87_ = 0;
+    x87_grew_ = false;
+    body_.clear();
+    if (body.empty()) Line(F("\tx86_trap(ctx, 0x%X, \"function was not decoded\");", entry));
+    // code below the entry (a shared tail reached by a jump) is emitted first and the entry has a label
+    auto label = [&](uint32_t va) { return va == entry ? body.front() != entry || targets.count(va) : targets.count(va) != 0; };
+    for (size_t i = 0; i < body.size(); i++) {
+        uint32_t va = body[i];
+        if (label(va)) {
+            // EmitFunction writes the entry's own label when the body begins with it
+            if (va != entry || body.front() != entry) Line(F("loc_%08X:", va));
+            pending_.valid = false;
+            x87_ = X87At(va);
+        }
+        const Insn* info = an_.InsnAt(va);
+        ZydisDecodedInstruction in;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        if (!info || info->flow == Flow::Invalid || !an_.Decode(va, in, ops)) {
+            Line(F("\tx86_trap(ctx, 0x%X, \"undecodable instruction\");", va));
+            pending_.valid = false;
+            continue;
+        }
+        Line("\t// " + F("%08X ", va) + Text(va, in, ops));
+        uint32_t next_body = i + 1 < body.size() ? body[i + 1] : 0;
+        EmitInsn(va, in, ops, next_body);
+        bool falls = info->flow == Flow::Normal || info->flow == Flow::Call || info->flow == Flow::CallIndirect ||
+                     info->flow == Flow::Jcc;
+        uint32_t next = va + info->len;
+        if (falls && next_body != next) {
+            if (an_.InsnAt(next) || an_.functions.count(next))
+                Line("\t" + Target(next));
+            else
+                Line(F("\tx86_trap(ctx, 0x%X, \"fell off decoded code\");", next));
+        } else if (falls && label(next)) {
+            X87Join(next);
+            X87Set(X87At(next));
+        }
+    }
+}
+
 std::string CodeGen::EmitFunction(uint32_t entry) {
     entry_ = entry;
-    pending_.valid = false;
+    regs_ = &flow_.At(entry);
     std::vector<uint32_t> body = an_.Body(entry);
     body_set_.clear();
     body_set_.insert(body.begin(), body.end());
@@ -54,35 +96,12 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
         bool falls = in->flow == Flow::Normal || in->flow == Flow::Call || in->flow == Flow::CallIndirect || in->flow == Flow::Jcc;
         if (falls && (i + 1 >= body.size() || body[i + 1] != next)) targets.insert(next);
     }
-    body_.clear();
-    if (body.empty()) Line(F("\tx86_trap(ctx, 0x%X, \"function was not decoded\");", entry));
-    for (size_t i = 0; i < body.size(); i++) {
-        uint32_t va = body[i];
-        if ((targets.count(va) && va != entry) || (va == entry && body.front() != entry)) {
-            Line(F("loc_%08X:", va));
-            pending_.valid = false;
-        }
-        const Insn* info = an_.InsnAt(va);
-        ZydisDecodedInstruction in;
-        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-        if (!info || info->flow == Flow::Invalid || !an_.Decode(va, in, ops)) {
-            Line(F("\tx86_trap(ctx, 0x%X, \"undecodable instruction\");", va));
-            pending_.valid = false;
-            continue;
-        }
-        Line("\t// " + F("%08X ", va) + Text(va, in, ops));
-        uint32_t next_body = i + 1 < body.size() ? body[i + 1] : 0;
-        EmitInsn(va, in, ops, next_body);
-        bool falls = info->flow == Flow::Normal || info->flow == Flow::Call || info->flow == Flow::CallIndirect ||
-                     info->flow == Flow::Jcc;
-        uint32_t next = va + info->len;
-        if (falls && next_body != next) {
-            if (an_.InsnAt(next) || an_.functions.count(next))
-                Line("\t" + Target(next));
-            else
-                Line(F("\tx86_trap(ctx, 0x%X, \"fell off decoded code\");", next));
-        }
-    }
+    // how many x87 values a label finds in locals depends on the jumps there, some of them further down: again until
+    // nothing changes. The entry finds none: a jump back there leaves them all in ctx.
+    x87_used_ = false;
+    x87_in_.clear();
+    do EmitBody(entry, body, targets);
+    while (x87_grew_);
     // a function that registers an SEH frame (mov fs:[0], ...) may be where a C++ catch resumes: the CRT's jump to
     // the continuation throws X86Resume, caught by the innermost such frame whose stack holds the resume esp
     bool seh = false;
@@ -97,7 +116,21 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
     std::string out;
     out += F("X86_FUNC(__imp__%s) {\n", FuncName(entry).c_str());
     if (seh) out += "\tconst uint32_t x86_frame = ctx.esp;\n\ttry {\n";
-    out += "\tX86_LOAD_FLAGS();\n\tuint32_t ca = 0, cb = 0;\n\t(void)ca; (void)cb;\n";
+    // what the caller hands over; the rest starts as nothing the function reads (regflow.h)
+    for (int i = 0; i < 8; i++) {
+        static const char* const kNames[8] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+        out += F("%s%s = %s%s", i ? ", " : "\tuint32_t ", kNames[i], (regs_->uses | kEsp) >> i & 1 ? "ctx." : "0",
+                 (regs_->uses | kEsp) >> i & 1 ? kNames[i] : "");
+    }
+    out += ";\n";
+    for (int i = 0; i < 8; i++)
+        if (body_.find(F("xmm%d", i)) != std::string::npos)
+            out += F("\tX86Xmm xmm%d = %s;\n", i, regs_->uses & (kXmm0 << i) ? F("ctx.xmm[%d]", i).c_str() : "{}");
+    out += regs_->uses & kFlags ? "\tX86_LOAD_FLAGS();\n" : "\tuint32_t cf = 0, zf = 0, sf = 0, of = 0, pf = 0;\n";
+    out += "\tuint32_t ca = 0, cb = 0;\n\tX86_ENTRY();\n";
+    if (x87_used_)
+        out += "\tdouble fp0 = 0, fp1 = 0, fp2 = 0, fp3 = 0, fp4 = 0, fp5 = 0, fp6 = 0, fp7 = 0, fpt = 0;\n"
+               "\t(void)fp0; (void)fp1; (void)fp2; (void)fp3; (void)fp4; (void)fp5; (void)fp6; (void)fp7; (void)fpt;\n";
     // code below the entry (a shared tail reached by a jump) is emitted first, so enter by label
     bool entry_first = !body.empty() && body.front() == entry;
     if (!entry_first) out += F("\tgoto loc_%08X;\n", entry);

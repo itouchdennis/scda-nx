@@ -6,3 +6,5 @@
 /switch_sd/
 # tools/ci/check-build.sh output
 /build/
+# the recompiled game code (made from your copy of the game, never to be published)
+/generated/

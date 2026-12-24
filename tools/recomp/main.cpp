@@ -6,6 +6,7 @@
 
 #include "analysis.h"
 #include "codegen.h"
+#include "regflow.h"
 
 namespace fs = std::filesystem;
 
@@ -44,6 +45,14 @@ static bool LoadConfig(const fs::path& path, Config& cfg) {
                                            uint32_t(r->get(1)->value<int64_t>().value_or(0))});
     if (auto f = t["functions"].as_table())
         for (auto& [k, v] : *f) cfg.functions[ParseAddr(k.str())] = v.value<std::string>().value_or("");
+    // registers a host function reads that the guest's own does not, by the function's address
+    if (auto f = t["host_reads"].as_table())
+        for (auto& [k, v] : *f) {
+            static const char* const kNames[8] = {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"};
+            std::string names = v.value<std::string>().value_or("");
+            for (int r = 0; r < 8; r++)
+                if (names.find(kNames[r]) != std::string::npos) cfg.host_reads[ParseAddr(k.str())] |= 1u << r;
+        }
     for (auto [key, out] : {std::pair{"symbols", &cfg.symbols}, std::pair{"data", &cfg.data}})
         if (auto f = t[key].as_table())
             for (auto& [k, v] : *f) (*out)[std::string(k.str())] = uint32_t(v.value<int64_t>().value_or(0));
@@ -82,6 +91,8 @@ int main(int argc, char** argv) {
     Analysis an(img, cfg);
     an.Run();
     fs::create_directories(out_dir);
-    CodeGen gen(an, out_dir);
+    RegFlow regs(an);
+    regs.Run();
+    CodeGen gen(an, regs, out_dir);
     return gen.Run() ? 0 : 1;
 }

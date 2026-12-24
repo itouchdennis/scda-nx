@@ -381,12 +381,13 @@ void KeepPage() {
 X86_EXTERN_FUNC(__imp__sub_00051673);
 X86_FUNC(sub_00051673) {
     bool picture = R32(ctx.esp) == kPictureDecoded;
+    uint32_t frame = ctx.ebp;  // ShowScreen's
     __imp__sub_00051673(ctx, base);
-    if (picture && std::exchange(g_bar_in_picture, false)) PaintBar(ctx.ebp);
-    if (picture && g_edges && app::Widescreen()) PaintEdges(ctx.ebp);
+    if (picture && std::exchange(g_bar_in_picture, false)) PaintBar(frame);
+    if (picture && g_edges && app::Widescreen()) PaintEdges(frame);
     if (!picture || g_press_text.empty()) return;
     KeepPage();
-    PressText(ctx.ebp, std::exchange(g_press_text, {}));
+    PressText(frame, std::exchange(g_press_text, {}));
 }
 
 // A relaunched instance starts from the display the old one kept, a 640x480 copy that reads softer than the same
