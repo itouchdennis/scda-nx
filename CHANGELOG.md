@@ -2,6 +2,17 @@
 There are no prebuilt NROs in any release: each release holds the source and the build scripts. You build the NRO
 yourself, from your own copy of the game ([docs/HOW_TO_BUILD.md](docs/HOW_TO_BUILD.md)).
 
+## v0.5.1
+A fix in the recompiler; it plays as v0.5.0 does.
+- **The recompiler finishes a step it stopped short of.** Some data in the game looks like the address of a function
+  and points into the middle of a real one. The recompiler takes such false starts back into the function they belong
+  to, but it gave up after six rounds, and long chains of them kept a wrong idea of the stack. 145 of the 33,000
+  functions come out differently now. No fault in the game is known from it: a check build found it in Chaos Theory.
+- **Checked:** six missions played for a short while in a build that compares the recompiler's idea of the stack with
+  what happens, without a difference or a crash.
+- **For your own builds:** the first build after this update makes all of the game code again. `SCDA_PGO` profiles
+  recorded with an older version do not fit the new code: record them again.
+
 ## v0.5.0
 - **Faster game code.** The recompiler was reworked; it produces the code that limits the frame rate in most places.
   - The game's registers and its floating point stack are plain local variables now, instead of memory written and read
