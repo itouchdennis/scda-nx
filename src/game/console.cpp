@@ -1,6 +1,8 @@
 #include "game/console.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <vector>
 
@@ -80,7 +82,25 @@ std::vector<std::string> TakeOutput() {
     return out;
 }
 
+// SCDA_CONSOLE="<seconds>:<command>;<seconds>:<command>": a test run's commands, by the time since the first call
+static void TimedCommands() {
+    static std::string rest = [] {
+        const char* e = std::getenv("SCDA_CONSOLE");
+        return std::string(e ? e : "");
+    }();
+    if (rest.empty()) return;
+    static const auto start = std::chrono::steady_clock::now();
+    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() < std::atof(rest.c_str())) return;
+    size_t end = std::min(rest.find(';'), rest.size()), colon = rest.find(':');
+    if (colon < end) QueueCommand(rest.substr(colon + 1, end - colon - 1));
+    rest.erase(0, std::min(end + 1, rest.size()));
+#ifndef _WIN32
+    setenv("SCDA_CONSOLE", rest.c_str(), 1);  // the game starts itself anew for a level opened from its menus
+#endif
+}
+
 void RunCommands(X86Context& ctx, uint32_t engine, uint32_t viewport) {
+    TimedCommands();
     std::vector<Command> commands;
     {
         std::lock_guard lock(g_lock);
